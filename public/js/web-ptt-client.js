@@ -120,7 +120,7 @@ export class WebPttClient {
     return items;
   }
 
-  _parseBoardDoc(doc, boardName) {
+  _parseBoardDoc(doc, boardName, updateState = true) {
     const container = doc.querySelector('.r-list-container');
     const normal = [];
     const pinned = [];
@@ -182,7 +182,9 @@ export class WebPttClient {
         prevHref = btn.getAttribute('href');
       }
     });
-    this.prevPageHref = prevHref;
+    if (updateState) {
+      this.prevPageHref = prevHref;
+    }
 
     // Extract actual canonical board name from topbar if available
     const boardLink = doc.querySelector('#topbar a.board');
@@ -190,12 +192,67 @@ export class WebPttClient {
       ? boardLink.textContent.replace(/^看板\s*/, '').trim()
       : boardName;
 
-    this.currentBoard = canonical || boardName;
+    if (updateState) {
+      this.currentBoard = canonical || boardName;
+    }
     return {
-      boardName: this.currentBoard,
+      boardName: canonical || boardName,
       pinned,
       articles: normal,
+      prevHref,
     };
+  }
+
+  /**
+   * Aggregate live Hot Articles across PTT's hottest boards in parallel!
+   */
+  async getHotArticles() {
+    let targetBoards = ['Gossiping', 'Stock', 'C_Chat', 'Baseball', 'NBA', 'Lifeismoney'];
+    try {
+      const hotBoards = await this.getHotBoards();
+      if (hotBoards.length >= 6) {
+        targetBoards = hotBoards.slice(0, 7).map((b) => b.name);
+      }
+    } catch {}
+
+    const results = await Promise.all(
+      targetBoards.map(async (boardName) => {
+        try {
+          const doc = await fetchDoc(`/bbs/${encodeURIComponent(boardName)}/index.html`);
+          const parsed = this._parseBoardDoc(doc, boardName, false);
+          const list = [...parsed.articles];
+
+          // Fetch one previous page too so we get plenty of hot posts even if index just rolled over
+          if (parsed.prevHref) {
+            try {
+              const prevDoc = await fetchDoc(parsed.prevHref);
+              const prevParsed = this._parseBoardDoc(prevDoc, boardName, false);
+              list.push(...prevParsed.articles);
+            } catch {}
+          }
+
+          return list
+            .filter((a) => !a.isDeleted && a.href && a.pushNum >= 10)
+            .map((a) => ({ ...a, boardName: parsed.boardName || boardName }));
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    const seen = new Set();
+    const merged = [];
+    for (const arr of results) {
+      for (const a of arr) {
+        if (seen.has(a.href)) continue;
+        seen.add(a.href);
+        merged.push(a);
+      }
+    }
+
+    // Sort by push heat descending (爆 first, then higher pushNum)
+    merged.sort((a, b) => b.pushNum - a.pushNum);
+    return merged.slice(0, 60);
   }
 
   async enterBoard(boardName) {

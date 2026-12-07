@@ -1,5 +1,5 @@
 /**
- * MyPTT Main Application Controller (Mo PTT Web UI)
+ * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
 import { PttClient } from './ptt-client.js';
@@ -90,15 +90,17 @@ const settings = loadSettings();
 
 const state = {
   webMode: false, // true = 免帳號網頁唯讀模式, false = 完整 WebSocket 登入模式
-  currentView: 'login', // login | boards | jump | articles | reader | settings | terminal
+  currentView: 'login', // login | boards | hotArticles | menu | articles | reader | terminal
   prevViewBeforeTerm: 'login',
-  activeTab: 'favorites', // favorites | hot | jump | settings
+  activeTopTab: 'favorites', // favorites | hotArticles | menu
   boardListMode: 'favorites', // favorites | hot
   boards: [],
+  hotArticles: [],
   currentBoard: '',
   articles: [],
   pinned: [],
   inBoardSearch: false,
+  readerSource: 'articles', // articles | hotArticles
   currentArticleMeta: null,
   currentArticleData: null,
   ansiMode: false,
@@ -118,17 +120,18 @@ const els = {
   btnRefresh: $('btnRefresh'),
   btnToggleAnsi: $('btnToggleAnsi'),
   btnTerminalToggle: $('btnTerminalToggle'),
+  topNav: $('topNav'),
   progressBar: $('progressBar'),
   mainContent: $('mainContent'),
-  bottomNav: $('bottomNav'),
+  readerBottomBar: $('readerBottomBar'),
 
   viewLogin: $('viewLogin'),
   viewBoards: $('viewBoards'),
-  viewJump: $('viewJump'),
+  viewHotArticles: $('viewHotArticles'),
+  viewMenu: $('viewMenu'),
   viewArticles: $('viewArticles'),
   viewReader: $('viewReader'),
   viewTerminal: $('viewTerminal'),
-  viewSettings: $('viewSettings'),
 
   loginForm: $('loginForm'),
   inputUser: $('inputUser'),
@@ -143,6 +146,14 @@ const els = {
   btnAddFav: $('btnAddFav'),
   boardListContainer: $('boardListContainer'),
 
+  hotArticleFilterInput: $('hotArticleFilterInput'),
+  btnReloadHotArticles: $('btnReloadHotArticles'),
+  hotArticleListContainer: $('hotArticleListContainer'),
+
+  btnMenuHotBoards: $('btnMenuHotBoards'),
+  btnMenuFavorites: $('btnMenuFavorites'),
+  btnMenuHotArticles: $('btnMenuHotArticles'),
+  btnMenuTerminal: $('btnMenuTerminal'),
   jumpForm: $('jumpForm'),
   jumpBoardInput: $('jumpBoardInput'),
   recentBoardsSection: $('recentBoardsSection'),
@@ -173,6 +184,10 @@ const els = {
   btnPushType: $('btnPushType'),
   pushInput: $('pushInput'),
   btnPushSend: $('btnPushSend'),
+
+  btnReaderBottom: $('btnReaderBottom'),
+  btnReaderShare: $('btnReaderShare'),
+  btnReaderRefresh: $('btnReaderRefresh'),
 
   modalKick: $('modalKick'),
   btnKickYes: $('btnKickYes'),
@@ -228,6 +243,18 @@ function setLoading(flag) {
   els.progressBar.classList.toggle('hidden', !flag);
 }
 
+function activeClient() {
+  return state.webMode ? webClient : client;
+}
+
+function isSessionActive() {
+  return state.webMode || client.loggedIn;
+}
+
+function currentUserLabel() {
+  return state.webMode ? '免帳號模式（唯讀）' : client.username;
+}
+
 function applySettings() {
   document.documentElement.setAttribute('data-theme', settings.theme);
   document.documentElement.style.setProperty('--reader-font', `${settings.fontSize}px`);
@@ -246,19 +273,14 @@ function applySettings() {
   els.setAutoOver18.checked = settings.autoOver18;
 }
 
-function activeClient() {
-  return state.webMode ? webClient : client;
-}
-
-function isSessionActive() {
-  return state.webMode || client.loggedIn;
-}
-
-function currentUserLabel() {
-  return state.webMode ? '免帳號模式（唯讀）' : client.username;
-}
-
 // ---------- View Switching ----------
+function setActiveTopTab(tab) {
+  state.activeTopTab = tab;
+  document.querySelectorAll('.top-nav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.topTab === tab);
+  });
+}
+
 function showView(viewName) {
   if (viewName !== 'terminal') {
     state.prevViewBeforeTerm = viewName;
@@ -268,11 +290,11 @@ function showView(viewName) {
   const map = {
     login: els.viewLogin,
     boards: els.viewBoards,
-    jump: els.viewJump,
+    hotArticles: els.viewHotArticles,
+    menu: els.viewMenu,
     articles: els.viewArticles,
     reader: els.viewReader,
     terminal: els.viewTerminal,
-    settings: els.viewSettings,
   };
 
   for (const [k, el] of Object.entries(map)) {
@@ -282,39 +304,39 @@ function showView(viewName) {
   terminalView.setVisible(viewName === 'terminal');
   els.btnTerminalToggle.classList.toggle('active', viewName === 'terminal');
 
-  // Topbar buttons visibility
+  // Show slim Top 3-Tab bar whenever logged in / guest active (and not in terminal)
+  const showTopNav = isSessionActive() && viewName !== 'login';
+  els.topNav.classList.toggle('hidden', !showTopNav);
+
+  // Show slim 3-button Reader Footer ONLY in reader (never overlaps text!)
+  els.readerBottomBar.classList.toggle('hidden', viewName !== 'reader');
+
+  // Topbar buttons
   const showBack =
     viewName === 'articles' ||
     viewName === 'reader' ||
-    viewName === 'terminal';
+    viewName === 'terminal' ||
+    (viewName === 'boards' && state.boardListMode === 'hot');
   els.btnBack.classList.toggle('hidden', !showBack);
 
   const showRefresh =
-    viewName === 'boards' || viewName === 'articles' || viewName === 'reader';
+    viewName === 'boards' || viewName === 'articles' || viewName === 'hotArticles';
   els.btnRefresh.classList.toggle('hidden', !showRefresh);
 
   els.btnToggleAnsi.classList.toggle('hidden', viewName !== 'reader');
   els.btnToggleAnsi.classList.toggle('active', state.ansiMode);
 
-  // Bottom navigation: visible when logged in (or web guest mode) and not in reader/login
-  const showBottomNav =
-    isSessionActive() &&
-    viewName !== 'login' &&
-    viewName !== 'reader' &&
-    viewName !== 'terminal';
-  els.bottomNav.classList.toggle('hidden', !showBottomNav);
-
-  // Update reader push placeholder for guest mode
   if (viewName === 'reader') {
+    const canPush = !state.webMode && state.readerSource === 'articles';
     els.pushInput.placeholder = state.webMode
-      ? '免帳號唯讀模式（登入帳號即可推文）'
-      : '輸入推文內容…';
+      ? '免帳號唯讀模式（點主選單登入即可推文）'
+      : canPush
+        ? '輸入推文內容…'
+        : '請從看板進入文章即可推文';
   }
 
-  // Update topbar title/subtitle
   updateTopbar();
 
-  // Scroll to top when changing major views
   if (viewName !== 'terminal') {
     els.mainContent.scrollTop = 0;
   }
@@ -339,8 +361,13 @@ function updateTopbar() {
     els.topbarSub.textContent = `${currentUserLabel()} · 共 ${state.boards.length} 個項目`;
     return;
   }
-  if (state.currentView === 'jump') {
-    els.topbarTitle.textContent = '找看板';
+  if (state.currentView === 'hotArticles') {
+    els.topbarTitle.textContent = '熱門文章';
+    els.topbarSub.textContent = `${currentUserLabel()} · 即時高推文 ${state.hotArticles.length} 篇`;
+    return;
+  }
+  if (state.currentView === 'menu') {
+    els.topbarTitle.textContent = '主選單';
     els.topbarSub.textContent = currentUserLabel();
     return;
   }
@@ -355,19 +382,7 @@ function updateTopbar() {
     els.topbarTitle.textContent = state.currentBoard || '閱讀文章';
     els.topbarSub.textContent =
       state.currentArticleMeta?.title || state.currentArticleData?.title || '';
-    return;
   }
-  if (state.currentView === 'settings') {
-    els.topbarTitle.textContent = '設定';
-    els.topbarSub.textContent = isSessionActive() ? currentUserLabel() : '未登入';
-  }
-}
-
-function setActiveTab(tab) {
-  state.activeTab = tab;
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === tab);
-  });
 }
 
 // ---------- Kick Duplicate Modal ----------
@@ -410,8 +425,8 @@ async function handleLogin(username, password) {
       localStorage.removeItem(STORAGE_KEYS.USER);
     }
 
-    els.settingsAccountInfo.textContent = `目前登入帳號：${client.username}（完整 WebSocket 模式）`;
-    els.btnLogout.textContent = '登出並中斷連線';
+    els.settingsAccountInfo.textContent = `目前登入帳號：${client.username}（完整模式）`;
+    els.btnLogout.textContent = '登出';
     els.btnLogout.classList.remove('hidden');
 
     showToast(`歡迎回來，${client.username}！`);
@@ -431,16 +446,16 @@ async function startGuestWebMode() {
   client.disconnect(true);
   state.webMode = true;
   els.loginError.classList.add('hidden');
-  els.settingsAccountInfo.textContent = '免帳號試逛模式（唯讀，可點右側切換登入）';
-  els.btnLogout.textContent = '登入 PTT 帳號';
+  els.settingsAccountInfo.textContent = '免帳號試逛模式（唯讀）';
+  els.btnLogout.textContent = '登入 PTT';
   els.btnLogout.classList.remove('hidden');
-  showToast('已進入免帳號瀏覽模式（支援熱門看板與自動開圖）');
-  await openHotBoards();
+  showToast('已進入免帳號模式');
+  await openHotArticles();
 }
 
-// ---------- Boards (Favorites / Hot) ----------
+// ---------- Boards (Favorites / Hot Boards) ----------
 async function openFavorites() {
-  setActiveTab('favorites');
+  setActiveTopTab('favorites');
   state.boardListMode = 'favorites';
   els.btnAddFav.classList.remove('hidden');
   els.boardFilterInput.value = '';
@@ -461,7 +476,7 @@ async function openFavorites() {
 }
 
 async function openHotBoards() {
-  setActiveTab('hot');
+  setActiveTopTab('menu');
   state.boardListMode = 'hot';
   els.btnAddFav.classList.add('hidden');
   els.boardFilterInput.value = '';
@@ -494,7 +509,7 @@ function renderBoardList() {
 
   if (filtered.length === 0) {
     els.boardListContainer.innerHTML =
-      '<div class="empty-state">沒有符合的看板（也可以到「找看板」直接輸入板名）</div>';
+      '<div class="empty-state">沒有符合的看板（可到「主選單」直達任意看板）</div>';
     return;
   }
 
@@ -509,7 +524,7 @@ function renderBoardList() {
                 <span class="board-name">${escapeHtml(b.name)}</span>
                 <span class="board-cat">資料夾</span>
               </div>
-              <div class="board-desc">（我的最愛資料夾，請使用終端機或「找看板」直達）</div>
+              <div class="board-desc">（我的最愛資料夾，請使用終端機或主選單直達）</div>
             </div>
           </div>
         `;
@@ -537,8 +552,79 @@ function renderBoardList() {
     .join('');
 }
 
-// ---------- Jump View ----------
-function renderJumpView() {
+// ---------- Hot Articles View (熱門文章) ----------
+async function openHotArticles(forceReload = false) {
+  setActiveTopTab('hotArticles');
+  els.hotArticleFilterInput.value = '';
+  showView('hotArticles');
+
+  if (!forceReload && state.hotArticles.length > 0) {
+    renderHotArticles();
+    updateTopbar();
+    return;
+  }
+
+  els.hotArticleListContainer.innerHTML =
+    '<div class="empty-state">正在即時匯整 PTT 熱門高推文…</div>';
+  setLoading(true);
+
+  try {
+    state.hotArticles = await webClient.getHotArticles();
+    renderHotArticles();
+    updateTopbar();
+  } catch (err) {
+    els.hotArticleListContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    showToast(err.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderHotArticles() {
+  const q = els.hotArticleFilterInput.value.trim().toLowerCase();
+  const list = state.hotArticles.filter((a) => {
+    if (!q) return true;
+    return (
+      (a.titleRaw || '').toLowerCase().includes(q) ||
+      (a.boardName || '').toLowerCase().includes(q) ||
+      (a.author || '').toLowerCase().includes(q)
+    );
+  });
+
+  if (list.length === 0) {
+    els.hotArticleListContainer.innerHTML = '<div class="empty-state">目前沒有符合的熱門文章</div>';
+    return;
+  }
+
+  els.hotArticleListContainer.innerHTML = list
+    .map((a) => {
+      const origIdx = state.hotArticles.indexOf(a);
+      return `
+        <div class="article-item" data-hot-idx="${origIdx}">
+          <div class="push-badge level-${a.pushLevel}">${escapeHtml(a.pushStr || '·')}</div>
+          <div class="article-main">
+            <div class="article-title">
+              <span class="article-board-pill">${escapeHtml(a.boardName)}</span>${a.prefix ? `<span class="article-prefix">${escapeHtml(a.prefix)}</span>` : ''}${escapeHtml(a.title)}
+            </div>
+            <div class="article-meta">
+              <span>${escapeHtml(a.author)}</span>
+              <span>${escapeHtml(a.date)}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+// ---------- Main Menu View (主選單) ----------
+function openMainMenu() {
+  setActiveTopTab('menu');
+  renderMenuChips();
+  showView('menu');
+}
+
+function renderMenuChips() {
   const recent = loadRecentBoards();
   els.recentBoardsSection.classList.toggle('hidden', recent.length === 0);
   els.recentBoardsChips.innerHTML = recent
@@ -603,7 +689,6 @@ function renderArticleItemHtml(a, idx, isPinnedList = false) {
 }
 
 function renderArticles() {
-  // Pinned
   if (state.pinned.length > 0 && !state.inBoardSearch) {
     els.pinnedWrap.classList.remove('hidden');
     els.pinnedCount.textContent = String(state.pinned.length);
@@ -653,9 +738,13 @@ async function loadOlderArticles() {
 }
 
 // ---------- Article Reader ----------
-async function openArticle(articleMeta) {
+async function openArticle(articleMeta, { source = 'articles' } = {}) {
   if (!articleMeta || articleMeta.isDeleted) return;
 
+  state.readerSource = source;
+  if (articleMeta.boardName) {
+    state.currentBoard = articleMeta.boardName;
+  }
   state.currentArticleMeta = articleMeta;
   state.currentArticleData = null;
   state.pushFilter = 'all';
@@ -679,18 +768,20 @@ async function openArticle(articleMeta) {
   els.readerPushes.innerHTML = '';
   els.pushStats.innerHTML = '';
   els.readerStreamStatus.classList.remove('hidden');
-  els.readerStreamStatus.textContent = '讀取中 0%…';
+  els.readerStreamStatus.textContent = '讀取中…';
   setLoading(true);
 
+  const readerClient = source === 'hotArticles' || articleMeta.href ? webClient : activeClient();
+
   try {
-    const parsed = await activeClient().readArticle(articleMeta, {
+    const parsed = await readerClient.readArticle(articleMeta, {
       onProgress: (partial, info) => {
         state.currentArticleData = partial;
         renderArticleContent(partial);
         if (info.done) {
           els.readerStreamStatus.classList.add('hidden');
         } else if (info.truncated) {
-          els.readerStreamStatus.textContent = `文章極長，已載入前 ${info.lineCount} 行（${info.percent}%）；完整內容可切換終端機檢視。`;
+          els.readerStreamStatus.textContent = `文章極長，已載入前 ${info.lineCount} 行（${info.percent}%）；完整內容可切終端機檢視。`;
         } else {
           els.readerStreamStatus.textContent = `載入中 ${info.percent}%（已讀取 ${info.lineCount} 行）…`;
         }
@@ -766,7 +857,6 @@ function renderArticleContent(data) {
     .map((m) => `<div>${linkifyText(m)}</div>`)
     .join('');
 
-  // Push stats
   const st = data.stats;
   els.pushStats.innerHTML = `
     <span>留言 ${st.total}</span>
@@ -815,6 +905,60 @@ function renderPushes(pushes) {
     .join('');
 }
 
+// ---------- Reader 3-Button Footer Actions (置底 / 轉發 / 重新整理) ----------
+function scrollReaderToBottom() {
+  els.mainContent.scrollTop = els.mainContent.scrollHeight;
+  // Re-pin briefly in case lazy images near bottom expand page height
+  setTimeout(() => {
+    if (state.currentView === 'reader') {
+      els.mainContent.scrollTop = els.mainContent.scrollHeight;
+    }
+  }, 220);
+}
+
+function extractCurrentArticleUrl() {
+  if (state.currentArticleMeta?.href) {
+    return `https://www.ptt.cc${state.currentArticleMeta.href}`;
+  }
+  const metaLines = state.currentArticleData?.metaLines || [];
+  for (const line of metaLines) {
+    const m = line.match(/https?:\/\/www\.ptt\.cc\/bbs\/[^\s]+/i);
+    if (m) return m[0];
+  }
+  return '';
+}
+
+async function handleShareArticle() {
+  const title =
+    state.currentArticleData?.title ||
+    state.currentArticleMeta?.titleRaw ||
+    state.currentArticleMeta?.title ||
+    'PTT 文章';
+  const board = state.currentArticleData?.board || state.currentBoard || 'PTT';
+  const url = extractCurrentArticleUrl();
+  const shareText = `[${board}] ${title}${url ? '\n' + url : ''}`;
+
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: `[${board}] ${title}`,
+        text: `[${board}] ${title}`,
+        url: url || undefined,
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  try {
+    await navigator.clipboard.writeText(shareText);
+    showToast('已複製文章標題與網址，可直接貼上轉發！');
+  } catch {
+    prompt('請手動複製以下文章連結轉發：', shareText);
+  }
+}
+
 // ---------- Push Submission ----------
 const PUSH_CYCLE = [
   { code: '1', label: '推', cls: 'type-push' },
@@ -836,7 +980,11 @@ async function handleSubmitPush(e) {
   if (!text) return;
 
   if (state.webMode) {
-    showToast('免帳號模式無法推文，請點「設定 → 登入 PTT 帳號」', 3200);
+    showToast('免帳號模式無法推文，請點上方「主選單 → 登入 PTT」', 3200);
+    return;
+  }
+  if (state.readerSource === 'hotArticles') {
+    showToast('請先進入該看板點開此文章即可推文', 3200);
     return;
   }
 
@@ -847,12 +995,8 @@ async function handleSubmitPush(e) {
     await client.pushCurrentArticle({ type: state.pushType, text });
     els.pushInput.value = '';
     showToast('推文成功！正在更新留言…');
-    // Reload article to display newly pushed comment
-    await openArticle(state.currentArticleMeta);
-    // Scroll smoothly toward bottom pushes
-    setTimeout(() => {
-      els.mainContent.scrollTop = els.mainContent.scrollHeight;
-    }, 200);
+    await openArticle(state.currentArticleMeta, { source: state.readerSource });
+    setTimeout(scrollReaderToBottom, 220);
   } catch (err) {
     showToast(err.message || '推文失敗', 3800);
   } finally {
@@ -864,7 +1008,7 @@ async function handleSubmitPush(e) {
 // ---------- New Post Modal ----------
 async function openPostModal() {
   if (state.webMode) {
-    showToast('免帳號模式無法發文，請先登入 PTT 帳號', 3200);
+    showToast('免帳號模式無法發文，請點上方「主選單 → 登入 PTT」', 3200);
     return;
   }
   els.postModalTitle.textContent = `發表文章至《${state.currentBoard}》`;
@@ -923,29 +1067,36 @@ async function handleSubmitPost(e) {
 // ---------- Back & Refresh Actions ----------
 async function handleBack() {
   if (state.currentView === 'terminal') {
-    showView(state.prevViewBeforeTerm || (client.loggedIn ? 'boards' : 'login'));
+    showView(state.prevViewBeforeTerm || (isSessionActive() ? 'menu' : 'login'));
     return;
   }
   if (state.currentView === 'reader') {
-    if (!state.webMode) {
+    if (!state.webMode && state.readerSource === 'articles') {
       setLoading(true);
       try {
         await client.leaveArticle();
       } catch {}
       setLoading(false);
     }
-    showView('articles');
+    if (state.readerSource === 'hotArticles') {
+      showView('hotArticles');
+    } else {
+      showView('articles');
+    }
     return;
   }
   if (state.currentView === 'articles') {
-    if (state.activeTab === 'hot') {
-      await openHotBoards();
-    } else if (state.activeTab === 'jump') {
-      renderJumpView();
-      showView('jump');
-    } else {
+    if (state.activeTopTab === 'favorites') {
       await openFavorites();
+    } else if (state.activeTopTab === 'hotArticles') {
+      await openHotArticles();
+    } else {
+      openMainMenu();
     }
+    return;
+  }
+  if (state.currentView === 'boards' && state.boardListMode === 'hot') {
+    openMainMenu();
   }
 }
 
@@ -954,6 +1105,9 @@ async function handleRefresh() {
   if (state.currentView === 'boards') {
     if (state.boardListMode === 'favorites') await openFavorites();
     else await openHotBoards();
+  } else if (state.currentView === 'hotArticles') {
+    await openHotArticles(true);
+    showToast('已更新熱門文章');
   } else if (state.currentView === 'articles') {
     setLoading(true);
     try {
@@ -971,7 +1125,7 @@ async function handleRefresh() {
       setLoading(false);
     }
   } else if (state.currentView === 'reader' && state.currentArticleMeta) {
-    await openArticle(state.currentArticleMeta);
+    await openArticle(state.currentArticleMeta, { source: state.readerSource });
     showToast('已更新文章與推文');
   }
 }
@@ -1003,9 +1157,23 @@ function bindEvents() {
   });
   els.btnTerminalToggle.addEventListener('click', () => {
     if (state.currentView === 'terminal') {
-      showView(state.prevViewBeforeTerm || (client.loggedIn ? 'boards' : 'login'));
+      showView(state.prevViewBeforeTerm || (isSessionActive() ? 'menu' : 'login'));
     } else {
       showView('terminal');
+    }
+  });
+
+  // Slim Top 3-Tab Navigation (我的最愛 / 熱門文章 / 主選單)
+  els.topNav.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.top-nav-btn');
+    if (!btn) return;
+    const tab = btn.dataset.topTab;
+    if (tab === 'favorites') {
+      await openFavorites();
+    } else if (tab === 'hotArticles') {
+      await openHotArticles();
+    } else if (tab === 'menu') {
+      openMainMenu();
     }
   });
 
@@ -1019,32 +1187,13 @@ function bindEvents() {
     startGuestWebMode();
   });
 
-  // Bottom Navigation
-  els.bottomNav.addEventListener('click', async (e) => {
-    const btn = e.target.closest('.nav-tab');
-    if (!btn) return;
-    const tab = btn.dataset.tab;
-    if (tab === 'favorites') {
-      await openFavorites();
-    } else if (tab === 'hot') {
-      await openHotBoards();
-    } else if (tab === 'jump') {
-      setActiveTab('jump');
-      renderJumpView();
-      showView('jump');
-    } else if (tab === 'settings') {
-      setActiveTab('settings');
-      showView('settings');
-    }
-  });
-
   // Board filter & clicks
   els.boardFilterInput.addEventListener('input', renderBoardList);
   els.boardListContainer.addEventListener('click', (e) => {
     const item = e.target.closest('.board-item');
     if (!item) return;
     if (item.dataset.folder) {
-      showToast('資料夾請點右上角「>_」終端機展開，或用「找看板」直達');
+      showToast('資料夾請點右上角「>_」終端機展開，或用主選單直達看板');
       return;
     }
     if (item.dataset.board) {
@@ -1068,7 +1217,25 @@ function bindEvents() {
     }
   });
 
-  // Jump view
+  // Hot Articles view
+  els.hotArticleFilterInput.addEventListener('input', renderHotArticles);
+  els.btnReloadHotArticles.addEventListener('click', () => openHotArticles(true));
+  els.hotArticleListContainer.addEventListener('click', (e) => {
+    const item = e.target.closest('.article-item[data-hot-idx]');
+    if (!item) return;
+    const idx = Number(item.dataset.hotIdx);
+    const meta = state.hotArticles[idx];
+    if (meta) {
+      openArticle(meta, { source: 'hotArticles' });
+    }
+  });
+
+  // Main Menu actions
+  els.btnMenuHotBoards.addEventListener('click', openHotBoards);
+  els.btnMenuFavorites.addEventListener('click', openFavorites);
+  els.btnMenuHotArticles.addEventListener('click', () => openHotArticles());
+  els.btnMenuTerminal.addEventListener('click', () => showView('terminal'));
+
   els.jumpForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const b = els.jumpBoardInput.value.trim();
@@ -1078,7 +1245,7 @@ function bindEvents() {
     }
   });
 
-  els.viewJump.addEventListener('click', (e) => {
+  els.viewMenu.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-jump-board]');
     if (chip) openBoard(chip.dataset.jumpBoard);
   });
@@ -1095,7 +1262,7 @@ function bindEvents() {
     const idx = Number(item.dataset.artIdx);
     const list = item.dataset.pinned === '1' ? state.pinned : state.articles;
     if (list[idx]) {
-      openArticle(list[idx]);
+      openArticle(list[idx], { source: 'articles' });
     }
   };
   els.articleListContainer.addEventListener('click', handleArticleClick);
@@ -1149,6 +1316,11 @@ function bindEvents() {
   els.btnCancelPost.addEventListener('click', () => els.modalPost.classList.add('hidden'));
   els.postForm.addEventListener('submit', handleSubmitPost);
 
+  // Reader 3-Button Footer (置底 / 轉發 / 重新整理)
+  els.btnReaderBottom.addEventListener('click', scrollReaderToBottom);
+  els.btnReaderShare.addEventListener('click', handleShareArticle);
+  els.btnReaderRefresh.addEventListener('click', handleRefresh);
+
   // Reader push filters & clicks
   els.viewReader.addEventListener('click', (e) => {
     const img = e.target.closest('.inline-img');
@@ -1187,7 +1359,7 @@ function bindEvents() {
     if (state.currentArticleData) renderPushes(state.currentArticleData.pushes);
   });
 
-  // Push bar
+  // Push form (inline at bottom of article)
   els.btnPushType.addEventListener('click', cyclePushType);
   els.pushForm.addEventListener('submit', handleSubmitPush);
 
@@ -1197,7 +1369,7 @@ function bindEvents() {
     if (e.target === els.lightbox) els.lightbox.classList.add('hidden');
   });
 
-  // Settings
+  // Settings (inside Menu)
   els.setTheme.addEventListener('change', () => {
     settings.theme = els.setTheme.value;
     saveSettings(settings);
@@ -1234,10 +1406,9 @@ function bindEvents() {
     showToast(wasWeb ? '請輸入 PTT 帳號密碼登入' : '已登出並斷開連線');
   });
 
-  // Resize terminal font cleanly
   window.addEventListener('resize', () => terminalView.fitFontSize());
 
-  // Global keyboard shortcuts (when not typing in inputs or terminal)
+  // Global keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     const tag = (e.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || state.currentView === 'terminal') {
@@ -1253,6 +1424,8 @@ function bindEvents() {
       }
     } else if (e.key === 'r' && !e.metaKey && !e.ctrlKey) {
       handleRefresh();
+    } else if (e.key === 'End' && state.currentView === 'reader') {
+      scrollReaderToBottom();
     } else if (e.key === '/' && state.currentView === 'articles') {
       e.preventDefault();
       els.articleSearchInput.focus();
