@@ -118,9 +118,18 @@ export function detectScreen(term) {
   }
 
   // 7. Board List (Favorites, Hot Boards, All Boards, Sub-class)
-  if (row2.includes('編號') && row2.includes('看') && row2.includes('板')) {
+  if (
+    row0.includes('【看板列表】') ||
+    row23.includes('我的最愛') ||
+    (row2.includes('編號') && row2.includes('看') && row2.includes('板'))
+  ) {
     let listKind = 'BOARD_LIST';
-    if (row0.includes('我的最愛') || row0.includes('Favorite') || row0.includes('看板列表')) {
+    if (
+      row0.includes('我的最愛') ||
+      row0.includes('Favorite') ||
+      row23.includes('我的最愛') ||
+      row0.includes('【看板列表】')
+    ) {
       listKind = 'FAVORITES';
     } else if (row0.includes('熱門看板') || row0.includes('Hot')) {
       listKind = 'HOT_BOARDS';
@@ -239,19 +248,20 @@ export function parseBoardList(term) {
       continue;
     }
 
-    // Optional unread marker before board name (ˇ, ●, ♥, ★)
-    const unreadMatch = rest.match(/^([ˇ●♥★])\s*(.*)$/);
-    const unread = Boolean(unreadMatch);
-    const afterMark = unreadMatch ? unreadMatch[2] : rest.trimStart();
+    // Optional unread marker before board name (any non-alphanumeric symbol like ˇ, ●, ♥, ★)
+    const trimmedRest = rest.trimStart();
+    const firstChar = trimmedRest[0] || '';
+    const unread = firstChar !== '' && !/[A-Za-z0-9]/.test(firstChar);
+    const cleaned = trimmedRest.replace(/^[^A-Za-z0-9]+/, '');
 
     // Board English name (first ASCII token)
-    const nameMatch = afterMark.match(/^([A-Za-z0-9_.\-]+)\s*(.*)$/);
+    const nameMatch = cleaned.match(/^([A-Za-z0-9_.\-]+)\s*(.*)$/);
     if (!nameMatch) continue;
 
     const name = nameMatch[1];
     const tail = nameMatch[2] || '';
 
-    // Parse category + title (usually "綜合 ◎[八卦] ...   爆!mod1/mod2")
+    // Parse category + title (e.g. "綜合 ◎[八又翻]... 爆!ubcs/re" or "棒球 ◎[棒球]... HOTGre")
     let category = '';
     let title = '';
     let popularity = '';
@@ -263,24 +273,25 @@ export function parseBoardList(term) {
       category = tail.slice(0, markerIdx).trim();
       const afterMarker = tail.slice(markerIdx + 1).trim();
 
-      // Extract popularity near end before moderators (e.g. "爆", "HOT", "1234", "!560")
-      const popMatch = afterMarker.match(/(?:^|\s)(爆|HOT|\d{1,5})(?:!|\s+[A-Za-z0-9_/.-]+)?\s*$/i);
-      if (popMatch) {
-        const pRaw = popMatch[1];
-        title = afterMarker.slice(0, popMatch.index).trim();
-        if (pRaw === '爆') {
-          popularity = '爆';
-          popNum = 99999;
-        } else if (pRaw.toUpperCase() === 'HOT') {
-          popularity = 'HOT';
-          popNum = 500;
-        } else {
-          const n = parseInt(pRaw, 10);
-          if (!Number.isNaN(n)) {
-            popularity = String(n);
-            popNum = n;
-          }
-        }
+      // Match popularity glued or spaced before moderator column:
+      // "爆!ra", "HOTGre", "HOT", "靜 k", "...48 g", "82 sinoh"
+      let matched = null;
+      if ((matched = afterMarker.match(/(爆)!?[A-Za-z0-9_/.\-\s]*$/))) {
+        popularity = '爆';
+        popNum = 99999;
+        title = afterMarker.slice(0, matched.index).trim();
+      } else if ((matched = afterMarker.match(/(HOT)[A-Za-z0-9_/.\-\s]*$/))) {
+        popularity = 'HOT';
+        popNum = 500;
+        title = afterMarker.slice(0, matched.index).trim();
+      } else if ((matched = afterMarker.match(/\s(靜)(?:\s+[A-Za-z0-9_/.\-]*)?\s*$/))) {
+        popularity = '靜';
+        popNum = 0;
+        title = afterMarker.slice(0, matched.index).trim();
+      } else if ((matched = afterMarker.match(/(\d{1,5})\s+[A-Za-z0-9_/.\-]*\s*$/))) {
+        popularity = matched[1];
+        popNum = parseInt(matched[1], 10) || 0;
+        title = afterMarker.slice(0, matched.index).trim();
       } else {
         title = afterMarker;
       }

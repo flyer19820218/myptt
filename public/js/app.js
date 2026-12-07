@@ -2,9 +2,9 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js';
-import { WebPttClient } from './web-ptt-client.js';
-import { TerminalView, renderRunsHtml } from './terminal-view.js';
+import { PttClient } from './ptt-client.js?v=8';
+import { WebPttClient } from './web-ptt-client.js?v=8';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=8';
 
 const QUICK_BOARDS = [
   'Gossiping',
