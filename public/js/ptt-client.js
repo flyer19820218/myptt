@@ -254,9 +254,8 @@ export class PttClient {
     const isGuest = cleanUser.toLowerCase() === 'guest';
     this.username = cleanUser.replace(/,$/, '');
 
-    if (!this.connected) {
-      await this.connect();
-    }
+    // Always start from a clean WebSocket connection & terminal buffer
+    await this.connect();
 
     // 1. Wait for "請輸入代號"
     await this.waitFor((s) => s.type === ScreenType.LOGIN_USER, 15000, true);
@@ -316,7 +315,13 @@ export class PttClient {
       }
 
       if (screen.type === ScreenType.LOGIN_ERROR) {
-        throw new Error('帳號或密碼錯誤，請再試一次。');
+        const errLine =
+          this.term
+            .getLines()
+            .find((l) => l.includes('密碼不對') || l.includes('無此帳號'))
+            ?.trim() || '密碼不對或無此帳號，請檢查大小寫。';
+        this.disconnect(true);
+        throw new Error(`PTT 回覆：${errLine}`);
       }
 
       if (screen.type === ScreenType.LOGIN_USER) {
