@@ -1206,6 +1206,37 @@ textarea {
 .lightbox-close { position: fixed; top: calc(14px + var(--safe-top)); right: 14px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 16px; cursor: pointer; }
 .lightbox-link { margin-top: 12px; color: var(--cyan); font-size: 14px; text-decoration: none; }
 
+/* Swipe-Right Back Indicator Pill */
+.swipe-back-pill {
+  position: fixed;
+  left: 0;
+  top: 50%;
+  transform: translate(-110%, -50%);
+  padding: 8px 14px 8px 12px;
+  border-radius: 0 999px 999px 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-left: none;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 800;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 140;
+  transition: transform 0.16s ease, opacity 0.16s ease, background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.swipe-back-pill.dragging {
+  transition: background 0.1s, color 0.1s, border-color 0.1s;
+}
+
+.swipe-back-pill.ready {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #11151c;
+}
+
 /* Toast */
 .toast {
   position: fixed;

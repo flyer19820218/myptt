@@ -2,9 +2,9 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=12';
-import { WebPttClient } from './web-ptt-client.js?v=12';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=12';
+import { PttClient } from './ptt-client.js?v=13';
+import { WebPttClient } from './web-ptt-client.js?v=13';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=13';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -109,6 +109,7 @@ const state = {
   pushUserFilter: '',
   pushType: '1', // 1=推, 2=噓, 3=→
   loading: false,
+  scrollPositions: {},
 };
 
 // ---------- DOM Elements ----------
@@ -217,6 +218,7 @@ const els = {
   lightboxLink: $('lightboxLink'),
   btnCloseLightbox: $('btnCloseLightbox'),
 
+  swipeBackPill: $('swipeBackPill'),
   toast: $('toast'),
 };
 
@@ -282,7 +284,19 @@ function setActiveTopTab(tab) {
   });
 }
 
-function showView(viewName) {
+function canGoBack() {
+  return (
+    state.currentView === 'articles' ||
+    state.currentView === 'reader' ||
+    state.currentView === 'terminal' ||
+    (state.currentView === 'boards' && state.boardListMode === 'hot')
+  );
+}
+
+function showView(viewName, { restoreScroll = false } = {}) {
+  if (state.currentView && state.currentView !== 'terminal') {
+    state.scrollPositions[state.currentView] = els.mainContent.scrollTop;
+  }
   if (viewName !== 'terminal') {
     state.prevViewBeforeTerm = viewName;
   }
@@ -313,12 +327,7 @@ function showView(viewName) {
   els.readerBottomBar.classList.toggle('hidden', viewName !== 'reader');
 
   // Topbar buttons
-  const showBack =
-    viewName === 'articles' ||
-    viewName === 'reader' ||
-    viewName === 'terminal' ||
-    (viewName === 'boards' && state.boardListMode === 'hot');
-  els.btnBack.classList.toggle('hidden', !showBack);
+  els.btnBack.classList.toggle('hidden', !canGoBack());
 
   const showRefresh =
     viewName === 'boards' || viewName === 'articles' || viewName === 'hotArticles';
@@ -339,7 +348,10 @@ function showView(viewName) {
   updateTopbar();
 
   if (viewName !== 'terminal') {
-    els.mainContent.scrollTop = 0;
+    const targetTop = restoreScroll ? state.scrollPositions[viewName] || 0 : 0;
+    requestAnimationFrame(() => {
+      els.mainContent.scrollTop = targetTop;
+    });
   }
 }
 
@@ -1176,7 +1188,9 @@ async function handleSubmitPost(e) {
 // ---------- Back & Refresh Actions ----------
 async function handleBack() {
   if (state.currentView === 'terminal') {
-    showView(state.prevViewBeforeTerm || (isSessionActive() ? 'menu' : 'login'));
+    showView(state.prevViewBeforeTerm || (isSessionActive() ? 'menu' : 'login'), {
+      restoreScroll: true,
+    });
     return;
   }
   if (state.currentView === 'reader') {
@@ -1188,17 +1202,21 @@ async function handleBack() {
       setLoading(false);
     }
     if (state.readerSource === 'hotArticles') {
-      showView('hotArticles');
+      showView('hotArticles', { restoreScroll: true });
     } else {
-      showView('articles');
+      showView('articles', { restoreScroll: true });
     }
     return;
   }
   if (state.currentView === 'articles') {
     if (state.activeTopTab === 'favorites') {
-      await openFavorites();
+      if (state.boards.length > 0 && state.boardListMode === 'favorites') {
+        showView('boards', { restoreScroll: true });
+      } else {
+        await openFavorites();
+      }
     } else if (state.activeTopTab === 'hotArticles') {
-      await openHotArticles();
+      showView('hotArticles', { restoreScroll: true });
     } else {
       openMainMenu();
     }
@@ -1527,6 +1545,9 @@ function bindEvents() {
 
   window.addEventListener('resize', () => terminalView.fitFontSize());
 
+  // Full-screen left-to-right swipe-back gesture (strict horizontal check so diagonal scroll never misfires)
+  bindSwipeBackGesture();
+
   // Global keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     const tag = (e.target?.tagName || '').toLowerCase();
@@ -1550,6 +1571,122 @@ function bindEvents() {
       els.articleSearchInput.focus();
     }
   });
+}
+
+function bindSwipeBackGesture() {
+  const pill = els.swipeBackPill;
+  if (!pill) return;
+
+  let active = false;
+  let locked = null; // 'horizontal' | 'vertical' | null
+  let startX = 0;
+  let startY = 0;
+  let startTime = 0;
+  let lastDx = 0;
+
+  const resetPill = () => {
+    pill.classList.remove('dragging', 'ready');
+    pill.style.transform = 'translate(-110%, -50%)';
+    pill.style.opacity = '0';
+  };
+
+  document.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1 || !canGoBack()) {
+        active = false;
+        resetPill();
+        return;
+      }
+      // Do not hijack modal, lightbox, form controls, or horizontally scrollable terminal/ANSI blocks
+      const target = e.target;
+      if (
+        !els.lightbox.classList.contains('hidden') ||
+        !els.modalPost.classList.contains('hidden') ||
+        !els.modalKick.classList.contains('hidden') ||
+        target?.closest?.('input, textarea, select, .terminal-screen-box, .reader-body.ansi-mode')
+      ) {
+        active = false;
+        return;
+      }
+      // Ignore if page is currently pinch-zoomed in so user can pan around zoomed content freely
+      if (window.visualViewport && window.visualViewport.scale > 1.05) {
+        active = false;
+        return;
+      }
+
+      const t = e.touches[0];
+      active = true;
+      locked = null;
+      startX = t.clientX;
+      startY = t.clientY;
+      startTime = Date.now();
+      lastDx = 0;
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!active) return;
+      if (e.touches.length !== 1) {
+        // Multi-touch (pinch zoom) -> cancel swipe-back immediately
+        active = false;
+        resetPill();
+        return;
+      }
+
+      const t = e.touches[0];
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+
+      if (locked === null) {
+        if (Math.abs(dx) < 16 && Math.abs(dy) < 16) return;
+        // Require clear left-to-right horizontal intent (dx > |dy| * 1.8)
+        if (dx > 16 && dx > Math.abs(dy) * 1.8) {
+          locked = 'horizontal';
+          pill.classList.add('dragging');
+        } else {
+          locked = 'vertical';
+          active = false;
+          return;
+        }
+      }
+
+      if (locked === 'horizontal') {
+        lastDx = Math.max(0, dx);
+        const clamped = Math.min(110, lastDx);
+        const progress = Math.min(1, lastDx / 88);
+        pill.style.opacity = String(Math.min(1, progress * 1.15));
+        pill.style.transform = `translate(${Math.round(-100 + clamped * 0.95)}%, -50%)`;
+        pill.classList.toggle('ready', lastDx >= 85);
+      }
+    },
+    { passive: true }
+  );
+
+  const finishSwipe = () => {
+    if (!active) return;
+    const elapsed = Math.max(1, Date.now() - startTime);
+    const velocity = lastDx / elapsed;
+    const shouldBack = locked === 'horizontal' && (lastDx >= 85 || (lastDx >= 55 && velocity >= 0.45));
+
+    active = false;
+    locked = null;
+    resetPill();
+
+    if (shouldBack) {
+      handleBack();
+    }
+  };
+
+  document.addEventListener('touchend', finishSwipe, { passive: true });
+  document.addEventListener('touchcancel', () => {
+    active = false;
+    locked = null;
+    resetPill();
+  }, { passive: true });
 }
 
 // ---------- Init ----------
