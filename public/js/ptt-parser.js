@@ -39,27 +39,31 @@ export function detectScreen(term) {
   const row23 = lines[23] || '';
   const full = lines.join('\n');
 
-  // 1. Login & Post-login prompts
+  // 1. Login & Post-login prompts (order matters: later prompts appear below earlier ones!)
   if (full.includes('請改用網頁版')) {
     return { type: ScreenType.GUEST_DISABLED, raw: full };
   }
-  if (full.includes('密碼不對或無此帳號') || full.includes('請檢查大小寫及有無輸入錯誤')) {
+  if (
+    full.includes('密碼不對') ||
+    full.includes('無此帳號') ||
+    full.includes('請檢查大小寫及有無輸入錯誤')
+  ) {
     return { type: ScreenType.LOGIN_ERROR, raw: full };
   }
-  if (full.includes('請輸入代號')) {
-    return { type: ScreenType.LOGIN_USER };
-  }
-  if (full.includes('請輸入密碼')) {
-    return { type: ScreenType.LOGIN_PASS };
-  }
-  if (full.includes('您想刪除其他重複登入的連線嗎')) {
+  if (full.includes('重複登入')) {
     return { type: ScreenType.KICK_DUPLICATE };
   }
-  if (full.includes('您要刪除以上錯誤嘗試的記錄嗎')) {
+  if (full.includes('錯誤嘗試的記錄') || full.includes('錯誤嘗試的紀錄')) {
     return { type: ScreenType.DELETE_BAD_LOGIN };
   }
   if (full.includes('有一篇文章尚未完成')) {
     return { type: ScreenType.UNFINISHED_POST };
+  }
+  if (full.includes('請輸入您的密碼') || full.includes('請輸入密碼')) {
+    return { type: ScreenType.LOGIN_PASS };
+  }
+  if (full.includes('請輸入代號')) {
+    return { type: ScreenType.LOGIN_USER };
   }
 
   // 2. Post editor / save / signature / category prompts
@@ -114,7 +118,7 @@ export function detectScreen(term) {
   }
 
   // 7. Board List (Favorites, Hot Boards, All Boards, Sub-class)
-  if (row2.includes('編號') && row2.includes('看') && row2.includes('板') && row2.includes('人氣')) {
+  if (row2.includes('編號') && row2.includes('看') && row2.includes('板') && (row2.includes('人氣') || row2.includes('敘'))) {
     let listKind = 'BOARD_LIST';
     if (row0.includes('我的最愛') || row0.includes('Favorite')) listKind = 'FAVORITES';
     else if (row0.includes('熱門看板') || row0.includes('Hot')) listKind = 'HOT_BOARDS';
@@ -137,10 +141,10 @@ export function detectScreen(term) {
 
   // 10. Press any key / welcome banner / board welcome screen
   if (
+    full.includes('請按任意鍵繼續') ||
+    full.includes('按任意鍵繼續') ||
     row23.includes('任意鍵') ||
     row22.includes('任意鍵') ||
-    row23.includes('按任意鍵繼續') ||
-    row23.includes('請按任意鍵') ||
     (row1.includes('批踢踢實業坊') && row23.includes('繼續'))
   ) {
     return { type: ScreenType.PRESS_ANY_KEY };

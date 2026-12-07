@@ -291,19 +291,22 @@ export class PttClient {
     }
 
     // 3. Step through post-login prompts until we reach MAIN_MENU
-    const maxSteps = 16;
+    const maxSteps = 18;
+    let minRev = this.term.revision;
+
     for (let step = 0; step < maxSteps; step++) {
       const screen = await this.waitFor(
-        (s) =>
-          s.type === ScreenType.MAIN_MENU ||
-          s.type === ScreenType.LOGIN_ERROR ||
-          s.type === ScreenType.KICK_DUPLICATE ||
-          s.type === ScreenType.DELETE_BAD_LOGIN ||
-          s.type === ScreenType.UNFINISHED_POST ||
-          s.type === ScreenType.PRESS_ANY_KEY ||
-          s.type === ScreenType.LOGIN_USER,
+        (s, t) =>
+          t.revision > minRev &&
+          (s.type === ScreenType.MAIN_MENU ||
+            s.type === ScreenType.LOGIN_ERROR ||
+            s.type === ScreenType.KICK_DUPLICATE ||
+            s.type === ScreenType.DELETE_BAD_LOGIN ||
+            s.type === ScreenType.UNFINISHED_POST ||
+            s.type === ScreenType.PRESS_ANY_KEY ||
+            s.type === ScreenType.LOGIN_USER),
         15000,
-        step === 0 ? false : true
+        false
       );
 
       if (screen.type === ScreenType.MAIN_MENU) {
@@ -325,27 +328,27 @@ export class PttClient {
         if (onPromptKick) {
           shouldKick = await onPromptKick();
         }
+        minRev = this.term.revision;
         this.sendText((shouldKick ? 'y' : 'n') + '\r');
-        await sleep(300);
         continue;
       }
 
       if (screen.type === ScreenType.DELETE_BAD_LOGIN) {
+        minRev = this.term.revision;
         this.sendText('n\r');
-        await sleep(250);
         continue;
       }
 
       if (screen.type === ScreenType.UNFINISHED_POST) {
         // Keep draft safe by pressing q (do not delete)
+        minRev = this.term.revision;
         this.sendText('q\r');
-        await sleep(250);
         continue;
       }
 
       if (screen.type === ScreenType.PRESS_ANY_KEY) {
+        minRev = this.term.revision;
         this.sendText('\r');
-        await sleep(250);
         continue;
       }
     }
