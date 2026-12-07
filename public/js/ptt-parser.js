@@ -334,7 +334,7 @@ export function parseBoardList(term) {
 export function parseArticleList(term) {
   const articles = [];
   const rowRe =
-    /^\s*([●>])?\s*(★|[●•‧○◆]|\d+)\s*([+msM!~DS=LB*gGrRt])?\s*(爆|XX|X\d|\d{1,2})??\s*((?:1[0-2]|0?[1-9])\/\d{2})\s+(\S+)\s+(.*)$/;
+    /^\s*(?:([>●])(?=\s+(?:★|[●•‧○◆]|\d+)))?\s*(★|[●•‧○◆]|\d+)\s*([+msM!~DS=LB*gGrRt])?\s*(爆|XX|X\d|\d{1,2})??\s*((?:1[0-2]|(?<!\d)[1-9])\/\d{2})\s+(\S+)\s+(.*)$/;
 
   for (let r = 3; r <= 22; r++) {
     const raw = term.getLineText(r);
