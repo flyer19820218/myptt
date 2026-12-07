@@ -2,9 +2,9 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=10';
-import { WebPttClient } from './web-ptt-client.js?v=10';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=10';
+import { PttClient } from './ptt-client.js?v=12';
+import { WebPttClient } from './web-ptt-client.js?v=12';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=12';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -455,6 +455,29 @@ async function startGuestWebMode() {
 }
 
 // ---------- Boards (Favorites / Hot Boards) ----------
+async function enrichBoardPopularity(boards) {
+  try {
+    const hot = await webClient.getHotBoards();
+    const map = new Map();
+    for (const h of hot) {
+      map.set(h.name.toLowerCase(), h.popNum || 0);
+    }
+    let changed = false;
+    for (const b of boards) {
+      if (b.isFolder) continue;
+      const liveNum = map.get(b.name.toLowerCase());
+      if (typeof liveNum === 'number' && liveNum > 0) {
+        b.livePopNum = liveNum;
+        b.popNum = liveNum;
+        changed = true;
+      }
+    }
+    if (changed && state.currentView === 'boards') {
+      renderBoardList();
+    }
+  } catch {}
+}
+
 async function openFavorites() {
   setActiveTopTab('favorites');
   state.boardListMode = 'favorites';
@@ -468,6 +491,8 @@ async function openFavorites() {
     state.boards = await activeClient().getFavorites();
     renderBoardList();
     updateTopbar();
+    // Enrich with exact live online counts from PTT hotboards (non-blocking)
+    enrichBoardPopularity(state.boards);
   } catch (err) {
     els.boardListContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
     showToast(err.message);
@@ -489,12 +514,74 @@ async function openHotBoards() {
     state.boards = await activeClient().getHotBoards();
     renderBoardList();
     updateTopbar();
+    if (!state.webMode) enrichBoardPopularity(state.boards);
   } catch (err) {
     els.boardListContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
     showToast(err.message);
   } finally {
     setLoading(false);
   }
+}
+
+function formatCompactCount(n) {
+  if (n >= 100000) return `${Math.floor(n / 1000)}k`;
+  if (n >= 10000) return `${(n / 1000).toFixed(0)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+function getBoardHeatBadge(b) {
+  const n = b.livePopNum || (b.popNum > 0 ? b.popNum : 0);
+
+  // 1. Authentic PTT 7-color 爆 spectrum (by exact live count OR BBS ANSI color!)
+  const isBoom = b.popularity === '爆' || n >= 1000;
+  if (isBoom) {
+    let color = b.boomColor || '';
+    if (n >= 100000) color = 'purple';      // 紫爆
+    else if (n >= 60000) color = 'cyan';    // 青爆
+    else if (n >= 30000) color = 'blue';    // 藍爆
+    else if (n >= 10000) color = 'green';   // 綠爆
+    else if (n >= 5000) color = 'yellow';   // 黃爆
+    else if (n >= 2000) color = 'red';      // 紅爆
+    else if (n >= 1000) color = 'white';    // 白爆
+    if (!color) color = 'red';
+
+    const labelMap = {
+      purple: '紫爆',
+      cyan: '青爆',
+      blue: '藍爆',
+      green: '綠爆',
+      yellow: '黃爆',
+      red: '紅爆',
+      white: '白爆',
+    };
+    const topLabel = labelMap[color] || '爆';
+    const subCount = n >= 1000 ? `<span class="pop-sub">${formatCompactCount(n)}</span>` : '';
+    return { cls: `pop-boom-${color}`, html: `<span>${topLabel}</span>${subCount}` };
+  }
+
+  // 2. Real numeric counts (avoid falsely screaming "HOT" for 100-user boards like home-sale!)
+  if (n >= 500) {
+    return { cls: 'pop-hot', html: `<span>${n}</span>` };
+  }
+  if (n >= 100) {
+    return { cls: 'pop-mid', html: `<span>${n}</span>` };
+  }
+  if (n > 0) {
+    return { cls: 'pop-low', html: `<span>${n}</span>` };
+  }
+
+  // 3. Fallback when only BBS marker is available
+  if (b.popularity === 'HOT') {
+    return { cls: 'pop-mid', html: '<span>100+</span>' };
+  }
+  if (b.popularity === '靜') {
+    return { cls: 'pop-quiet', html: '<span>靜</span>' };
+  }
+  if (b.popularity) {
+    return { cls: 'pop-low', html: `<span>${escapeHtml(b.popularity)}</span>` };
+  }
+  return { cls: 'pop-quiet', html: '<span>靜</span>' };
 }
 
 function renderBoardList() {
@@ -533,14 +620,11 @@ function renderBoardList() {
         `;
       }
 
-      let popClass = '';
-      if (b.popularity === '爆' || b.popNum >= 2000) popClass = 'pop-boom';
-      else if (b.popularity === 'HOT' || b.popNum >= 500) popClass = 'pop-hot';
-      else if (b.popNum >= 100) popClass = 'pop-mid';
+      const heat = getBoardHeatBadge(b);
 
       return `
         <div class="board-item" data-board="${escapeHtml(b.name)}">
-          <div class="board-pop ${popClass}">${escapeHtml(b.popularity || '—')}</div>
+          <div class="board-pop ${heat.cls}">${heat.html}</div>
           <div class="board-info">
             <div class="board-name-row">
               ${b.unread ? '<span class="unread-dot" title="有新文章"></span>' : ''}

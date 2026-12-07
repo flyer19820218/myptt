@@ -575,20 +575,89 @@ textarea {
 
 .board-pop {
   flex-shrink: 0;
-  width: 48px;
+  width: 52px;
+  min-height: 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.15;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 800;
-  padding: 3px 5px;
-  border-radius: 7px;
+  padding: 3px 4px;
+  border-radius: 8px;
   background: var(--bg-card);
   color: var(--text-muted);
   border: 1px solid var(--border);
 }
 
-.board-pop.pop-boom { background: var(--red-strong); border-color: var(--red-strong); color: #fff; }
-.board-pop.pop-hot { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
-.board-pop.pop-mid { color: var(--cyan); border-color: rgba(56, 189, 248, 0.35); }
+.pop-sub {
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.9;
+  margin-top: 1px;
+}
+
+/* Authentic PTT 7-color 爆 spectrum */
+.board-pop.pop-boom-purple {
+  background: linear-gradient(135deg, #9333ea, #c026d3);
+  border-color: #e879f9;
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(192, 38, 211, 0.45);
+}
+.board-pop.pop-boom-cyan {
+  background: #0891b2;
+  border-color: #22d3ee;
+  color: #ffffff;
+}
+.board-pop.pop-boom-blue {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+.board-pop.pop-boom-green {
+  background: #16a34a;
+  border-color: #4ade80;
+  color: #ffffff;
+}
+.board-pop.pop-boom-yellow {
+  background: #eab308;
+  border-color: #fef08a;
+  color: #11151c;
+}
+.board-pop.pop-boom-red {
+  background: #dc2626;
+  border-color: #f87171;
+  color: #ffffff;
+}
+.board-pop.pop-boom-white {
+  background: #e2e8f0;
+  border-color: #ffffff;
+  color: #0f172a;
+}
+
+.board-pop.pop-hot {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.board-pop.pop-mid {
+  background: var(--bg-card);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: var(--cyan);
+}
+.board-pop.pop-low {
+  background: var(--bg-card);
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+.board-pop.pop-quiet {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-dim);
+  font-weight: 600;
+}
 
 .board-info { flex: 1; min-width: 0; }
 .board-name-row { display: flex; align-items: center; gap: 6px; }

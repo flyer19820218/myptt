@@ -272,6 +272,27 @@ export function parseBoardList(term) {
     let title = '';
     let popularity = '';
     let popNum = 0;
+    let boomColor = ''; // white | red | yellow | green | blue | cyan | purple
+
+    // Helper: read actual ANSI fg color of the '爆' cell on row r for authentic PTT 7-color boom!
+    const detectBoomColor = () => {
+      const rowCells = term.grid?.[r];
+      if (!rowCells) return 'red';
+      for (let c = rowCells.length - 1; c >= 0; c--) {
+        if (rowCells[c].ch === '爆') {
+          const fg = rowCells[c].fg;
+          if (fg === 5) return 'purple'; // 紫爆 (100k+)
+          if (fg === 6) return 'cyan';   // 青爆 (60k+)
+          if (fg === 4) return 'blue';   // 藍爆 (30k+)
+          if (fg === 2) return 'green';  // 綠爆 (10k+)
+          if (fg === 3) return 'yellow'; // 黃爆 (5k+)
+          if (fg === 1) return 'red';    // 紅爆 (2k+)
+          if (fg === 7) return 'white';  // 白爆 (1k+)
+          return 'red';
+        }
+      }
+      return 'red';
+    };
 
     // Split around the board icon marker ◎ or Σ or ● if present
     const markerIdx = tail.search(/[◎Σ●]/);
@@ -279,22 +300,23 @@ export function parseBoardList(term) {
       category = tail.slice(0, markerIdx).trim();
       const afterMarker = tail.slice(markerIdx + 1).trim();
 
-      // Match popularity glued or spaced before moderator column:
-      // "爆!ra", "HOTGre", "HOT", "靜 k", "...48 g", "82 sinoh"
+      // Match popularity glued or spaced before moderator column (or right at end of line):
+      // "爆!ra", "爆!", "HOTGre", "HOT", "靜 k", "靜", "...48 g", "82 sinoh", "15"
       let matched = null;
-      if ((matched = afterMarker.match(/(爆)!?[A-Za-z0-9_/.\-\s]*$/))) {
+      if ((matched = afterMarker.match(/(爆)!?(?:[^\s]*|\s+.*)?$/))) {
         popularity = '爆';
-        popNum = 99999;
+        popNum = 0;
+        boomColor = detectBoomColor();
         title = afterMarker.slice(0, matched.index).trim();
-      } else if ((matched = afterMarker.match(/(HOT)[A-Za-z0-9_/.\-\s]*$/))) {
+      } else if ((matched = afterMarker.match(/(HOT)(?:[A-Za-z0-9_/.\-\s]*)$/))) {
         popularity = 'HOT';
-        popNum = 500;
+        popNum = 0;
         title = afterMarker.slice(0, matched.index).trim();
-      } else if ((matched = afterMarker.match(/\s(靜)(?:\s+[A-Za-z0-9_/.\-]*)?\s*$/))) {
+      } else if ((matched = afterMarker.match(/(?:^|\s)(靜)(?:\s+.*)?$/))) {
         popularity = '靜';
         popNum = 0;
         title = afterMarker.slice(0, matched.index).trim();
-      } else if ((matched = afterMarker.match(/(\d{1,5})\s+[A-Za-z0-9_/.\-]*\s*$/))) {
+      } else if ((matched = afterMarker.match(/(\d{1,5})(?:\s+[A-Za-z0-9_/.\-]+)?\s*$/))) {
         popularity = matched[1];
         popNum = parseInt(matched[1], 10) || 0;
         title = afterMarker.slice(0, matched.index).trim();
@@ -302,9 +324,27 @@ export function parseBoardList(term) {
         title = afterMarker;
       }
     } else {
-      // Fallback: slice columns safely if no ◎ marker
+      // Fallback: extract popularity from right edge if no ◎ marker
       category = term.getSlice(r, 23, 28).trim();
       title = tail.trim();
+      const popSlice = term.getSlice(r, 58, 70);
+      if (popSlice.includes('爆')) {
+        popularity = '爆';
+        popNum = 0;
+        boomColor = detectBoomColor();
+      } else if (popSlice.includes('HOT')) {
+        popularity = 'HOT';
+        popNum = 0;
+      } else if (popSlice.includes('靜')) {
+        popularity = '靜';
+        popNum = 0;
+      } else {
+        const nm = popSlice.match(/\b(\d{1,5})\b/);
+        if (nm) {
+          popularity = nm[1];
+          popNum = parseInt(nm[1], 10) || 0;
+        }
+      }
     }
 
     boards.push({
@@ -317,6 +357,7 @@ export function parseBoardList(term) {
       title,
       popularity,
       popNum,
+      boomColor,
       moderators: '',
       unread,
     });
