@@ -1,9 +1,12 @@
-const CACHE_NAME = 'myptt-shell-v5';
+const CACHE_NAME = 'myptt-shell-v6';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/icon.svg',
+  '/favicon.png',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
   '/css/style.css',
   '/js/vt100.js',
   '/js/ptt-parser.js',
