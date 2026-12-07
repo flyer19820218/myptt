@@ -326,12 +326,15 @@ export function parseBoardList(term) {
 
 /**
  * Parse an Article List screen (rows 3..22)
- * Resilient regex anchored on valid month/day (1..12/01..31) — handles 6-digit article numbers!
+ * Handles:
+ *  - numbered articles (1..99999)
+ *  - >=100,000 articles shown as bullet (● / • / ‧ / ○) on big boards (Stock, Gossiping, NBA...)
+ *  - pinned announcements (★)
  */
 export function parseArticleList(term) {
   const articles = [];
   const rowRe =
-    /^\s*([●>])?\s*(★|\d+)\s*([+msM!~DS=])?\s*(爆|XX|X\d|\d{1,2})??\s*((?:1[0-2]|0?[1-9])\/\d{2})\s+(\S+)\s+(.*)$/;
+    /^\s*([●>])?\s*(★|[●•‧○◆]|\d+)\s*([+msM!~DS=LB*gGrRt])?\s*(爆|XX|X\d|\d{1,2})??\s*((?:1[0-2]|0?[1-9])\/\d{2})\s+(\S+)\s+(.*)$/;
 
   for (let r = 3; r <= 22; r++) {
     const raw = term.getLineText(r);
@@ -349,8 +352,9 @@ export function parseArticleList(term) {
     const m = raw.match(rowRe);
     if (m) {
       hasCursor = Boolean(m[1]);
-      isPinned = m[2] === '★';
-      num = isPinned ? -1 : parseInt(m[2], 10);
+      const idxToken = m[2];
+      isPinned = idxToken === '★';
+      num = /^\d+$/.test(idxToken) ? parseInt(idxToken, 10) : -1;
       status = (m[3] || '').trim();
       pushStr = (m[4] || '').trim();
       date = (m[5] || '').trim();
@@ -359,18 +363,18 @@ export function parseArticleList(term) {
     } else {
       const cursorPart = term.getSlice(r, 0, 2);
       hasCursor = cursorPart.includes('●') || cursorPart.includes('>');
-      const idxSlice = term.getSlice(r, 1, 8).replace(/[●>]/g, '').trim();
+      const idxSlice = term.getSlice(r, 1, 8).replace(/[>]/g, '').trim();
       isPinned = idxSlice.includes('★');
-      num = isPinned ? -1 : parseInt(idxSlice, 10);
-      if (!isPinned && Number.isNaN(num)) continue;
+      const hasBullet = /[●•‧○◆]/.test(idxSlice);
+      num = /^\d+$/.test(idxSlice) ? parseInt(idxSlice, 10) : -1;
+      if (!isPinned && !hasBullet && num <= 0) continue;
       status = term.getSlice(r, 8, 9).trim();
       pushStr = term.getSlice(r, 9, 11).trim();
       date = term.getSlice(r, 11, 16).trim();
       author = term.getSlice(r, 17, 30).trim();
       titleRaw = term.getSlice(r, 30, 80).trim();
+      if (!date || !titleRaw) continue;
     }
-
-    if (!isPinned && Number.isNaN(num)) continue;
 
     // Check push color from cell style for accurate 爆 / XX / 10+ / 1-9 badges
     let pushNum = 0;

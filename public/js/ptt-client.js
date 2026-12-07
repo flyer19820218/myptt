@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=9';
+import { VT100Terminal } from './vt100.js?v=10';
 import {
   ScreenType,
   detectScreen,
@@ -11,7 +11,7 @@ import {
   parseArticleList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=9';
+} from './ptt-parser.js?v=10';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -601,8 +601,8 @@ export class PttClient {
     const items = parseArticleList(this.term);
     const pinned = items.filter((a) => a.isPinned);
     const normal = items.filter((a) => !a.isPinned);
-    // Sort newest first (highest num first)
-    normal.sort((a, b) => b.num - a.num);
+    // Sort newest first (highest num, or highest terminal row when >=100k bullet articles have num=-1)
+    normal.sort((a, b) => (a.num > 0 && b.num > 0 ? b.num - a.num : b.row - a.row));
     return {
       boardName,
       pinned,
@@ -741,26 +741,63 @@ export class PttClient {
       }
 
       // Move cursor to the target article
-      if (article.isPinned) {
-        // Go to bottom ('$') then locate matching pinned title
-        this.sendText('$');
-        await sleep(160);
-        const list = parseArticleList(this.term);
-        const targetItem = list.find((a) => a.isPinned && a.title === article.title);
-        const cursorItem = list.find((a) => a.hasCursor);
-        if (targetItem && cursorItem) {
-          const diff = targetItem.row - cursorItem.row;
+      if (article.num > 0 && !article.isPinned) {
+        // Jump directly by article number: e.g. "12345\r"
+        this.sendText(`${article.num}\r`);
+        await sleep(180);
+      } else {
+        // Pinned (★) or >=100,000 bullet (●) article: locate matching row by title+author
+        const findMatch = () => {
+          const list = parseArticleList(this.term);
+          const match =
+            list.find((a) => a.author === article.author && a.titleRaw === article.titleRaw) ||
+            list.find((a) => a.author === article.author && a.title === article.title) ||
+            list.find((a) => a.title === article.title);
+          const cursorItem = list.find((a) => a.hasCursor) || list[0];
+          return { match, cursorItem };
+        };
+
+        let found = findMatch();
+        if (!found.match && article.isPinned) {
+          this.sendText('$');
+          await sleep(180);
+          found = findMatch();
+        }
+        // Scan down or up if article was on an adjacent page
+        if (!found.match) {
+          for (let tries = 0; tries < 4 && !found.match; tries++) {
+            const rev = this.term.revision;
+            this.sendText(KEY_PGDN);
+            try {
+              await this.waitFor((_, t) => t.revision > rev, 1200, false);
+            } catch {
+              break;
+            }
+            found = findMatch();
+          }
+        }
+        if (!found.match) {
+          for (let tries = 0; tries < 6 && !found.match; tries++) {
+            const rev = this.term.revision;
+            this.sendText(KEY_PGUP);
+            try {
+              await this.waitFor((_, t) => t.revision > rev, 1200, false);
+            } catch {
+              break;
+            }
+            found = findMatch();
+          }
+        }
+
+        if (found.match && found.cursorItem) {
+          const diff = found.match.row - found.cursorItem.row;
           if (diff < 0) {
             for (let k = 0; k < -diff; k++) this.sendText(KEY_UP);
           } else if (diff > 0) {
             for (let k = 0; k < diff; k++) this.sendText(KEY_DOWN);
           }
-          await sleep(140);
+          await sleep(160);
         }
-      } else {
-        // Jump directly by article number: e.g. "12345\r"
-        this.sendText(`${article.num}\r`);
-        await sleep(180);
       }
 
       // Enter the article

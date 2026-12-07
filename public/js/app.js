@@ -2,9 +2,9 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=9';
-import { WebPttClient } from './web-ptt-client.js?v=9';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=9';
+import { PttClient } from './ptt-client.js?v=10';
+import { WebPttClient } from './web-ptt-client.js?v=10';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=10';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -660,8 +660,8 @@ async function openBoard(boardName) {
 
   try {
     let res = await activeClient().enterBoard(target);
-    // Safety net: if logged-in BBS returned 0 articles due to unusual board format, fallback to Web PTT view
-    if (!state.webMode && (!res.articles || res.articles.length === 0) && (!res.pinned || res.pinned.length === 0)) {
+    // Safety net: if logged-in BBS returned 0 normal articles, fallback to Web PTT view
+    if (!state.webMode && (!res.articles || res.articles.length === 0)) {
       res = await webClient.enterBoard(target);
       state.boardViaWeb = true;
     }
@@ -742,7 +742,7 @@ async function loadOlderArticles() {
   try {
     const boardClient = state.boardViaWeb ? webClient : activeClient();
     const res = await boardClient.loadOlderArticles(state.currentBoard);
-    const keyOf = (a) => a.href || `${a.num}:${a.titleRaw}`;
+    const keyOf = (a) => a.href || (a.num > 0 ? String(a.num) : `${a.date}:${a.author}:${a.titleRaw}`);
     const existingKeys = new Set(state.articles.map(keyOf));
     const newlyAdded = res.articles.filter((a) => !existingKeys.has(keyOf(a)));
 
