@@ -110,18 +110,24 @@ export function detectScreen(term) {
   }
 
   // 6. Article List (Board view)
-  if (row0.includes('看板《') && row2.includes('編號') && row2.includes('作')) {
-    const boardMatch = row0.match(/看板《([^》]+)》/);
+  if (
+    (row0.includes('看板《') || row0.includes('【板主:')) &&
+    row2.includes('編號') &&
+    row2.includes('作')
+  ) {
+    const boardMatch = row0.match(/看板《([^》]+)》?/);
     const boardName = boardMatch ? boardMatch[1].trim() : '';
     const isSearchMode = row23.includes('搜尋') || row0.includes('搜尋');
     return { type: ScreenType.ARTICLE_LIST, boardName, isSearchMode };
   }
 
   // 7. Board List (Favorites, Hot Boards, All Boards, Sub-class)
+  // Ignore if row 1 is currently showing the 's' board-jump input prompt!
   if (
-    row0.includes('【看板列表】') ||
-    row23.includes('我的最愛') ||
-    (row2.includes('編號') && row2.includes('看') && row2.includes('板'))
+    !row1.includes('請輸入看板名稱') &&
+    (row0.includes('【看板列表】') ||
+      row23.includes('我的最愛') ||
+      (row2.includes('編號') && row2.includes('看') && row2.includes('板')))
   ) {
     let listKind = 'BOARD_LIST';
     if (

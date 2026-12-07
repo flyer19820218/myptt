@@ -2,9 +2,9 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=8';
-import { WebPttClient } from './web-ptt-client.js?v=8';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=8';
+import { PttClient } from './ptt-client.js?v=9';
+import { WebPttClient } from './web-ptt-client.js?v=9';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=9';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -97,6 +97,7 @@ const state = {
   boards: [],
   hotArticles: [],
   currentBoard: '',
+  boardViaWeb: false,
   articles: [],
   pinned: [],
   inBoardSearch: false,
@@ -644,6 +645,7 @@ async function openBoard(boardName) {
   if (!target) return;
 
   state.currentBoard = target;
+  state.boardViaWeb = state.webMode;
   state.articles = [];
   state.pinned = [];
   state.inBoardSearch = false;
@@ -657,7 +659,12 @@ async function openBoard(boardName) {
   setLoading(true);
 
   try {
-    const res = await activeClient().enterBoard(target);
+    let res = await activeClient().enterBoard(target);
+    // Safety net: if logged-in BBS returned 0 articles due to unusual board format, fallback to Web PTT view
+    if (!state.webMode && (!res.articles || res.articles.length === 0) && (!res.pinned || res.pinned.length === 0)) {
+      res = await webClient.enterBoard(target);
+      state.boardViaWeb = true;
+    }
     state.currentBoard = res.boardName || target;
     state.articles = res.articles;
     state.pinned = res.pinned;
@@ -665,6 +672,21 @@ async function openBoard(boardName) {
     renderArticles();
     updateTopbar();
   } catch (err) {
+    // Fallback to webClient read view if BBS board entry timed out on exotic welcome screen
+    if (!state.webMode) {
+      try {
+        const webRes = await webClient.enterBoard(target);
+        state.boardViaWeb = true;
+        state.currentBoard = webRes.boardName || target;
+        state.articles = webRes.articles;
+        state.pinned = webRes.pinned;
+        pushRecentBoard(state.currentBoard);
+        renderArticles();
+        updateTopbar();
+        showToast('已改用網頁列表載入此看板');
+        return;
+      } catch {}
+    }
     els.articleListContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
     showToast(err.message, 3500);
   } finally {
@@ -718,7 +740,8 @@ async function loadOlderArticles() {
   els.btnLoadOlder.textContent = '載入中…';
 
   try {
-    const res = await activeClient().loadOlderArticles(state.currentBoard);
+    const boardClient = state.boardViaWeb ? webClient : activeClient();
+    const res = await boardClient.loadOlderArticles(state.currentBoard);
     const keyOf = (a) => a.href || `${a.num}:${a.titleRaw}`;
     const existingKeys = new Set(state.articles.map(keyOf));
     const newlyAdded = res.articles.filter((a) => !existingKeys.has(keyOf(a)));

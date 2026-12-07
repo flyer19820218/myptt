@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=8';
+import { VT100Terminal } from './vt100.js?v=9';
 import {
   ScreenType,
   detectScreen,
@@ -11,7 +11,7 @@ import {
   parseArticleList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=8';
+} from './ptt-parser.js?v=9';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -398,10 +398,21 @@ export class PttClient {
    */
   getFavorites() {
     return this.enqueue(async () => {
+      const cur = detectScreen(this.term);
+      if (cur.type === ScreenType.BOARD_LIST && cur.listKind === 'FAVORITES') {
+        // Already on Favorites! Jump to top (page 1) if needed, then parse directly
+        const beforeHome = this.term.revision;
+        this.sendText(KEY_HOME);
+        try {
+          await this.waitFor((_, t) => t.revision > beforeHome, 450, false);
+        } catch {}
+        return await this._collectBoardListPages(4);
+      }
+
       await this.goMainMenu();
       const beforeRev = this.term.revision;
       this.sendText('f');
-      await sleep(80);
+      await sleep(90);
       this.sendText('\r');
       await this.waitFor(
         (s, t) => t.revision > beforeRev && s.type === ScreenType.BOARD_LIST,
@@ -485,18 +496,24 @@ export class PttClient {
       return added;
     };
 
-    mergeCurrent();
+    const firstAdded = mergeCurrent();
 
-    for (let p = 1; p < maxPages; p++) {
-      const beforeRev = this.term.revision;
-      this.sendText(KEY_PGDN);
-      try {
-        await this.waitFor((_, t) => t.revision > beforeRev, 1500, false);
-      } catch {
-        break;
+    // Only paginate with PgDn if page 1 actually filled all 20 rows
+    if (firstAdded >= 20) {
+      for (let p = 1; p < maxPages; p++) {
+        const beforeRev = this.term.revision;
+        this.sendText(KEY_PGDN);
+        try {
+          await this.waitFor((_, t) => t.revision > beforeRev, 1200, false);
+        } catch {
+          break;
+        }
+        const added = mergeCurrent();
+        if (added === 0) break;
       }
-      const added = mergeCurrent();
-      if (added === 0) break;
+      // Return cursor cleanly back to top of list
+      this.sendText(KEY_HOME);
+      await sleep(120);
     }
 
     return result;
@@ -504,6 +521,7 @@ export class PttClient {
 
   /**
    * Jump directly into any board by English name using PTT's 's' shortcut
+   * Safely handles board-jump prompt, 18+ confirmation, and custom ANSI welcome banners!
    */
   enterBoard(boardName) {
     return this.enqueue(async () => {
@@ -511,7 +529,7 @@ export class PttClient {
       const target = boardName.trim();
       if (!target) throw new Error('請輸入看板名稱');
 
-      // Make sure we are on a screen that accepts 's' (Main Menu / Board List / Article List)
+      // Ensure we are on a screen that accepts 's' (Main Menu / Board List / Article List)
       const cur = detectScreen(this.term);
       if (
         cur.type !== ScreenType.MAIN_MENU &&
@@ -521,52 +539,61 @@ export class PttClient {
         await this.goMainMenu();
       }
 
-      // Send 's' to open board jump prompt
+      // 1. Send 's' and wait for PTT to display "請輸入看板名稱" prompt
+      const revBeforeS = this.term.revision;
       this.sendText('s');
-      await sleep(160);
+      try {
+        await this.waitFor(
+          (_, t) => t.revision > revBeforeS && t.getLineText(1).includes('請輸入看板名稱'),
+          2000,
+          false
+        );
+      } catch {
+        await sleep(180);
+      }
+
+      // 2. Send exact board name + Enter, tracking revision cleanly
+      let minRev = this.term.revision;
       this.sendText(target + '\r');
 
-      // Handle 18+ prompt, welcome banner (進板畫面), or land on ARTICLE_LIST
-      for (let step = 0; step < 6; step++) {
+      // 3. Step through 18+ prompt, custom ANSI welcome banner (進板畫面), until ARTICLE_LIST
+      for (let step = 0; step < 8; step++) {
         const s = await this.waitFor(
-          (sc) =>
-            sc.type === ScreenType.ARTICLE_LIST ||
-            sc.type === ScreenType.OVER_18 ||
-            sc.type === ScreenType.PRESS_ANY_KEY ||
-            sc.type === ScreenType.MAIN_MENU ||
-            sc.type === ScreenType.BOARD_LIST,
+          (sc, t) =>
+            t.revision > minRev &&
+            !t.getLineText(1).includes('請輸入看板名稱'),
           8000,
           false
         );
 
         if (s.type === ScreenType.ARTICLE_LIST) {
-          // Ensure we're at the very bottom (newest articles)
           return this._parseCurrentBoardPage(s.boardName || target);
         }
 
         if (s.type === ScreenType.OVER_18) {
           if (this.autoOver18) {
+            minRev = this.term.revision;
             this.sendText('y\r');
-            await sleep(150);
             continue;
           } else {
-            throw new Error('此看板需年滿 18 歲（請於設定開啟自動確認，或在終端機確認）。');
+            throw new Error('此看板需年滿 18 歲（請於主選單設定開啟自動確認，或在終端機確認）。');
           }
         }
 
-        if (s.type === ScreenType.PRESS_ANY_KEY) {
+        if (s.type === ScreenType.PRESS_ANY_KEY || s.type === ScreenType.UNKNOWN) {
+          // Dismiss board welcome banner (進板畫面, even custom ASCII art without "任意鍵")
+          minRev = this.term.revision;
           this.sendText(' ');
-          await sleep(120);
           continue;
         }
 
-        // If stayed on MAIN_MENU or BOARD_LIST, board name might not exist
-        if (step >= 1) {
+        // Returned directly to MAIN_MENU or BOARD_LIST without prompt -> board not found
+        if (s.type === ScreenType.MAIN_MENU || s.type === ScreenType.BOARD_LIST) {
           throw new Error(`找不到看板「${target}」，請確認英文板名拼字。`);
         }
       }
 
-      throw new Error(`無法進入看板「${target}」`);
+      throw new Error(`無法進入看板「${target}」（可點右上角 >_ 查看終端機）`);
     });
   }
 
