@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1117">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MyPTT">
+  <title>MyPTT｜網頁版 PTT</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <button id="btnBack" class="icon-btn hidden" aria-label="返回" title="返回 (Esc)">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="topbar-titles">
+          <div id="topbarTitle" class="topbar-title">MyPTT</div>
+          <div id="topbarSub" class="topbar-sub">未連線</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="btnRefresh" class="icon-btn hidden" aria-label="重新整理" title="重新整理 (R)">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+        <button id="btnToggleAnsi" class="icon-btn hidden" aria-label="原色模式" title="切換 ANSI 原色排版">
+          <span class="btn-pill-label">原色</span>
+        </button>
+        <button id="btnTerminalToggle" class="icon-btn" aria-label="終端機畫面" title="切換即時 BBS 終端機">
+          <span class="btn-pill-label mono">&gt;_</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Global Status / Loading Bar -->
+    <div id="progressBar" class="progress-bar hidden"><div class="progress-fill" id="progressFill"></div></div>
+
+    <!-- Main View Container -->
+    <main class="main-content" id="mainContent">
+      <!-- 1. Login View -->
+      <section id="viewLogin" class="view view-login active">
+        <div class="login-card">
+          <div class="login-brand">
+            <img src="/icon.svg" alt="MyPTT" class="login-logo">
+            <div>
+              <h1>MyPTT</h1>
+              <p>網頁版完整 PTT（WebSocket 加密直連）</p>
+            </div>
+          </div>
+
+          <form id="loginForm" class="login-form" autocomplete="on">
+            <label class="field">
+              <span>PTT 帳號</span>
+              <input id="inputUser" type="text" name="username" placeholder="輸入 PTT 帳號" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+            </label>
+
+            <label class="field" id="passwordField">
+              <span>密碼</span>
+              <input id="inputPass" type="password" name="password" placeholder="輸入密碼" autocomplete="current-password" required>
+            </label>
+
+            <div class="login-options">
+              <label class="checkbox-row">
+                <input id="chkUtf8" type="checkbox" checked>
+                <span>UTF-8 模式（推薦，中文不亂碼）</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="chkRememberUser" type="checkbox" checked>
+                <span>在此裝置記住帳號</span>
+              </label>
+            </div>
+
+            <div id="loginError" class="alert-error hidden"></div>
+
+            <button id="btnLoginSubmit" type="submit" class="btn-primary btn-full">登入 PTT（支援推文／發文／最愛）</button>
+            <button id="btnGuestLogin" type="button" class="btn-ghost btn-full">免帳號直接逛（熱門看板／唯讀）</button>
+          </form>
+
+          <div class="login-footnote">
+            <p>連線經由代理直連 <code>wss://ws.ptt.cc/bbs</code>，代理端純透傳位元組，<strong>不儲存任何帳號密碼</strong>。</p>
+            <p>iPhone 可在 Safari 點「分享 → 加入主畫面」，即可當成全螢幕 App 使用。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Favorites / Hot Boards View -->
+      <section id="viewBoards" class="view hidden">
+        <div class="toolbar-sticky">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="boardFilterInput" type="search" placeholder="篩選看板名稱或中文板標…" autocomplete="off">
+          </div>
+          <button id="btnAddFav" class="btn-secondary hidden">＋ 收藏</button>
+        </div>
+        <div id="boardListContainer" class="board-list"></div>
+      </section>
+
+      <!-- 3. Jump / Quick Search Board View -->
+      <section id="viewJump" class="view hidden">
+        <div class="jump-card">
+          <h2>直達任意看板</h2>
+          <p class="muted">輸入英文看板名稱即可立即進入（不區分大小寫）</p>
+          <form id="jumpForm" class="jump-form">
+            <input id="jumpBoardInput" type="text" placeholder="例如：Gossiping、Stock、C_Chat" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+            <button type="submit" class="btn-primary">前往</button>
+          </form>
+
+          <div class="chip-section" id="recentBoardsSection">
+            <h3>最近瀏覽</h3>
+            <div id="recentBoardsChips" class="chip-list"></div>
+          </div>
+
+          <div class="chip-section">
+            <h3>常用熱門看板</h3>
+            <div id="quickBoardsChips" class="chip-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Article List View -->
+      <section id="viewArticles" class="view hidden">
+        <div class="toolbar-sticky article-search-bar">
+          <select id="articleSearchMode" class="select-compact" aria-label="搜尋類型">
+            <option value="title">標題</option>
+            <option value="author">作者</option>
+            <option value="push">推文數≥</option>
+          </select>
+          <form id="articleSearchForm" class="search-box flex-1">
+            <input id="articleSearchInput" type="search" placeholder="看板內搜尋（例：新聞、10）…">
+            <button type="submit" class="search-go">搜尋</button>
+          </form>
+          <button id="btnClearSearch" class="btn-secondary hidden">全部</button>
+        </div>
+
+        <!-- Collapsible Pinned Articles -->
+        <div id="pinnedWrap" class="pinned-wrap hidden">
+          <button id="btnTogglePinned" class="pinned-toggle" type="button">
+            <span>★ 置底公告 (<span id="pinnedCount">0</span>)</span>
+            <span id="pinnedChevron">展開 ▾</span>
+          </button>
+          <div id="pinnedList" class="article-list hidden"></div>
+        </div>
+
+        <div id="articleListContainer" class="article-list"></div>
+
+        <div class="list-footer">
+          <button id="btnLoadOlder" class="btn-secondary btn-full">載入更早文章</button>
+        </div>
+
+        <!-- Floating New Post Button -->
+        <button id="btnOpenPost" class="fab-post" title="發表新文章 (Ctrl+P)" aria-label="發表新文章">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          <span>發文</span>
+        </button>
+      </section>
+
+      <!-- 5. Article Reader View -->
+      <section id="viewReader" class="view hidden">
+        <article class="reader-container">
+          <div id="readerHeader" class="reader-header"></div>
+          <div id="readerStreamStatus" class="stream-status hidden"></div>
+          <div id="readerBody" class="reader-body"></div>
+          <div id="readerMeta" class="reader-meta"></div>
+
+          <!-- Push Filter Bar -->
+          <div class="push-toolbar" id="pushToolbar">
+            <div class="push-stats" id="pushStats"></div>
+            <div class="push-filters">
+              <button class="filter-chip active" data-filter="all">全部</button>
+              <button class="filter-chip" data-filter="op">原PO</button>
+              <button class="filter-chip" data-filter="推">推</button>
+              <button class="filter-chip" data-filter="噓">噓</button>
+              <button id="btnClearUserFilter" class="filter-chip user-chip hidden"></button>
+            </div>
+          </div>
+
+          <div id="readerPushes" class="push-list"></div>
+        </article>
+
+        <!-- Fixed Bottom Push Bar -->
+        <form id="pushForm" class="push-bar">
+          <button type="button" id="btnPushType" class="push-type-btn type-push" title="點擊切換 推 / 噓 / →">推</button>
+          <input id="pushInput" type="text" placeholder="輸入推文內容…" maxlength="60" autocomplete="off">
+          <button type="submit" id="btnPushSend" class="btn-primary btn-send-push">送出</button>
+        </form>
+      </section>
+
+      <!-- 6. Live BBS Terminal View (Safety Net + Power User Mode) -->
+      <section id="viewTerminal" class="view hidden">
+        <div class="terminal-wrap">
+          <div class="terminal-hint">
+            <span>即時 80×24 BBS 終端機（與現代介面同步，遇到特殊公告／收信／投票可直接操作）</span>
+          </div>
+          <div class="terminal-screen-box">
+            <pre id="terminalScreen" class="terminal-screen" tabindex="0"></pre>
+          </div>
+          <form id="termTextForm" class="term-text-form">
+            <input id="termTextInput" type="text" placeholder="輸入文字後按送出（會附帶 Enter）" autocomplete="off">
+            <button type="submit" class="btn-primary">送出</button>
+          </form>
+          <div class="term-keypad" id="termKeypad">
+            <button type="button" data-key="UP">↑</button>
+            <button type="button" data-key="DOWN">↓</button>
+            <button type="button" data-key="LEFT">←</button>
+            <button type="button" data-key="RIGHT">→</button>
+            <button type="button" data-key="ENTER" class="key-accent">Enter</button>
+            <button type="button" data-key="SPACE">空白</button>
+            <button type="button" data-key="PGUP">PgUp</button>
+            <button type="button" data-key="PGDN">PgDn</button>
+            <button type="button" data-key="q">q</button>
+            <button type="button" data-key="y">y</button>
+            <button type="button" data-key="n">n</button>
+            <button type="button" data-key="CTRL_P">^P</button>
+            <button type="button" data-key="CTRL_X">^X</button>
+            <button type="button" data-key="ESC">Esc</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. Settings View -->
+      <section id="viewSettings" class="view hidden">
+        <div class="settings-card">
+          <h2>外觀與閱讀設定</h2>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">主題配色</div>
+              <div class="setting-desc">依閱讀環境切換暗黑、OLED 純黑或明亮模式</div>
+            </div>
+            <select id="setTheme" class="select-compact">
+              <option value="dark">經典暗黑</option>
+              <option value="oled">純黑 OLED</option>
+              <option value="light">日間明亮</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">閱讀字體大小</div>
+              <div class="setting-desc">調整文章內文與推文字級</div>
+            </div>
+            <select id="setFontSize" class="select-compact">
+              <option value="15">小 (15px)</option>
+              <option value="17">標準 (17px)</option>
+              <option value="19">大 (19px)</option>
+              <option value="21">特大 (21px)</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">自動展開圖片與 YouTube</div>
+              <div class="setting-desc">自動透過代理載入 Imgur 與常見圖床圖片</div>
+            </div>
+            <input id="setAutoImage" type="checkbox" class="toggle" checked>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">自動確認滿 18 歲看板</div>
+              <div class="setting-desc">進入八卦／西斯等看板時自動送出確認</div>
+            </div>
+            <input id="setAutoOver18" type="checkbox" class="toggle" checked>
+          </div>
+
+          <hr class="divider">
+
+          <div class="setting-account">
+            <div id="settingsAccountInfo" class="muted">目前未登入</div>
+            <button id="btnLogout" class="btn-danger hidden">登出並中斷連線</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Navigation (shown when logged in & not in reader) -->
+    <nav id="bottomNav" class="bottom-nav hidden">
+      <button class="nav-tab active" data-tab="favorites">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        <span>我的最愛</span>
+      </button>
+      <button class="nav-tab" data-tab="hot">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
+        <span>熱門看板</span>
+      </button>
+      <button class="nav-tab" data-tab="jump">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+        <span>找看板</span>
+      </button>
+      <button class="nav-tab" data-tab="settings">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>設定</span>
+      </button>
+    </nav>
+
+    <!-- Modals -->
+    <!-- Duplicate Login Kick Modal -->
+    <div id="modalKick" class="modal-backdrop hidden">
+      <div class="modal-box">
+        <h3>偵測到重複登入</h3>
+        <p>你的帳號目前在其他裝置線上，是否要刪除其他重複登入的連線？</p>
+        <div class="modal-actions">
+          <button id="btnKickNo" class="btn-secondary">保留其他連線 (N)</button>
+          <button id="btnKickYes" class="btn-primary">踢掉並登入 (Y)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- New Post Modal -->
+    <div id="modalPost" class="modal-backdrop hidden">
+      <div class="modal-box modal-large">
+        <div class="modal-header">
+          <h3 id="postModalTitle">發表新文章</h3>
+          <button id="btnClosePost" class="icon-btn" aria-label="關閉">✕</button>
+        </div>
+        <form id="postForm" class="post-form">
+          <div id="postCatWrap" class="post-cat-wrap">
+            <label class="field">
+              <span>文章分類</span>
+              <select id="postCatSelect"></select>
+            </label>
+          </div>
+          <label class="field">
+            <span>標題</span>
+            <input id="postTitleInput" type="text" placeholder="請輸入文章標題" maxlength="60" required>
+          </label>
+          <label class="field">
+            <span>內文</span>
+            <textarea id="postBodyInput" rows="10" placeholder="輸入文章內容…"></textarea>
+          </label>
+          <div class="modal-actions">
+            <button type="button" id="btnCancelPost" class="btn-secondary">取消</button>
+            <button type="submit" id="btnSubmitPost" class="btn-primary">發表文章</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Image Lightbox -->
+    <div id="lightbox" class="lightbox hidden">
+      <button id="btnCloseLightbox" class="lightbox-close" aria-label="關閉">✕</button>
+      <img id="lightboxImg" src="" alt="圖片預覽">
+      <a id="lightboxLink" href="#" target="_blank" rel="noopener noreferrer" class="lightbox-link">開啟原圖 ↗</a>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

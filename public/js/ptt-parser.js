@@ -1,0 +1,619 @@
+/**
+ * PTT Screen State Detector & Structured Parser
+ * Parses 80x24 VT100 screens from wss://ws.ptt.cc/bbs into clean JS objects.
+ */
+
+export const ScreenType = {
+  UNKNOWN: 'UNKNOWN',
+  LOGIN_USER: 'LOGIN_USER',
+  LOGIN_PASS: 'LOGIN_PASS',
+  LOGIN_ERROR: 'LOGIN_ERROR',
+  GUEST_DISABLED: 'GUEST_DISABLED',
+  KICK_DUPLICATE: 'KICK_DUPLICATE',
+  DELETE_BAD_LOGIN: 'DELETE_BAD_LOGIN',
+  UNFINISHED_POST: 'UNFINISHED_POST',
+  OVER_18: 'OVER_18',
+  PRESS_ANY_KEY: 'PRESS_ANY_KEY',
+  MAIN_MENU: 'MAIN_MENU',
+  CLASS_MENU: 'CLASS_MENU',
+  BOARD_LIST: 'BOARD_LIST',
+  ARTICLE_LIST: 'ARTICLE_LIST',
+  ARTICLE_VIEW: 'ARTICLE_VIEW',
+  PUSH_PROMPT: 'PUSH_PROMPT',
+  POST_CATEGORY: 'POST_CATEGORY',
+  POST_TITLE: 'POST_TITLE',
+  POST_EDITOR: 'POST_EDITOR',
+  POST_SAVE: 'POST_SAVE',
+  POST_SIGNATURE: 'POST_SIGNATURE',
+};
+
+/**
+ * Inspect the 80x24 screen and identify what PTT screen we are currently on.
+ */
+export function detectScreen(term) {
+  const lines = term.getLines();
+  const row0 = lines[0] || '';
+  const row1 = lines[1] || '';
+  const row2 = lines[2] || '';
+  const row22 = lines[22] || '';
+  const row23 = lines[23] || '';
+  const full = lines.join('\n');
+
+  // 1. Login & Post-login prompts
+  if (full.includes('請改用網頁版')) {
+    return { type: ScreenType.GUEST_DISABLED, raw: full };
+  }
+  if (full.includes('密碼不對或無此帳號') || full.includes('請檢查大小寫及有無輸入錯誤')) {
+    return { type: ScreenType.LOGIN_ERROR, raw: full };
+  }
+  if (full.includes('請輸入代號')) {
+    return { type: ScreenType.LOGIN_USER };
+  }
+  if (full.includes('請輸入密碼')) {
+    return { type: ScreenType.LOGIN_PASS };
+  }
+  if (full.includes('您想刪除其他重複登入的連線嗎')) {
+    return { type: ScreenType.KICK_DUPLICATE };
+  }
+  if (full.includes('您要刪除以上錯誤嘗試的記錄嗎')) {
+    return { type: ScreenType.DELETE_BAD_LOGIN };
+  }
+  if (full.includes('有一篇文章尚未完成')) {
+    return { type: ScreenType.UNFINISHED_POST };
+  }
+
+  // 2. Post editor / save / signature / category prompts
+  if (row23.includes('編輯文章') || (row23.includes('Ctrl-Z') && row23.includes('輔助說明'))) {
+    return { type: ScreenType.POST_EDITOR };
+  }
+  if (full.includes('檔案處理') && (full.includes('儲存檔案') || full.includes('(S)'))) {
+    return { type: ScreenType.POST_SAVE };
+  }
+  if (full.includes('請選擇簽名檔')) {
+    return { type: ScreenType.POST_SIGNATURE };
+  }
+  if (full.includes('請選擇文章分類') || (full.includes('發表文章於【') && full.includes('分類'))) {
+    return { type: ScreenType.POST_CATEGORY, categories: parsePostCategories(lines) };
+  }
+  if (full.includes('發表文章於【') && (full.includes('標題：') || full.includes('標題:'))) {
+    return { type: ScreenType.POST_TITLE };
+  }
+
+  // 3. Push prompt on row 23 (takes precedence over ARTICLE_VIEW / ARTICLE_LIST)
+  if (
+    row23.includes('您覺得這篇文章') ||
+    row23.includes('1.值得推薦') ||
+    row23.includes('確定[y/N]') ||
+    row23.includes('確定[Y/n]')
+  ) {
+    return { type: ScreenType.PUSH_PROMPT, promptLine: row23.trim() };
+  }
+
+  // 4. Over-18 age verification screen
+  if (
+    full.includes('您是否已滿十八歲') ||
+    full.includes('已滿十八歲') ||
+    full.includes('本看板內容涉及成人') ||
+    full.includes('滿18歲')
+  ) {
+    return { type: ScreenType.OVER_18 };
+  }
+
+  // 5. Article View
+  const articleMeta = parseArticleStatusBar(row23);
+  if (articleMeta) {
+    return { type: ScreenType.ARTICLE_VIEW, ...articleMeta };
+  }
+
+  // 6. Article List (Board view)
+  if (row0.includes('看板《') && row2.includes('編號') && row2.includes('作')) {
+    const boardMatch = row0.match(/看板《([^》]+)》/);
+    const boardName = boardMatch ? boardMatch[1].trim() : '';
+    const isSearchMode = row23.includes('搜尋') || row0.includes('搜尋');
+    return { type: ScreenType.ARTICLE_LIST, boardName, isSearchMode };
+  }
+
+  // 7. Board List (Favorites, Hot Boards, All Boards, Sub-class)
+  if (row2.includes('編號') && row2.includes('看') && row2.includes('板') && row2.includes('人氣')) {
+    let listKind = 'BOARD_LIST';
+    if (row0.includes('我的最愛') || row0.includes('Favorite')) listKind = 'FAVORITES';
+    else if (row0.includes('熱門看板') || row0.includes('Hot')) listKind = 'HOT_BOARDS';
+    return { type: ScreenType.BOARD_LIST, listKind, header: row0.trim() };
+  }
+
+  // 8. Class Menu (分組討論區)
+  if (row0.includes('【分類看板】') || (full.includes('即時熱門看板') && full.includes('分類看板'))) {
+    return { type: ScreenType.CLASS_MENU };
+  }
+
+  // 9. Main Menu
+  if (
+    row0.includes('【主功能表】') ||
+    (full.includes('(F)avorite') && full.includes('(C)lass')) ||
+    (full.includes('我的最愛') && full.includes('分組討論區') && full.includes('私人信件區'))
+  ) {
+    return { type: ScreenType.MAIN_MENU };
+  }
+
+  // 10. Press any key / welcome banner / board welcome screen
+  if (
+    row23.includes('任意鍵') ||
+    row22.includes('任意鍵') ||
+    row23.includes('按任意鍵繼續') ||
+    row23.includes('請按任意鍵') ||
+    (row1.includes('批踢踢實業坊') && row23.includes('繼續'))
+  ) {
+    return { type: ScreenType.PRESS_ANY_KEY };
+  }
+
+  return { type: ScreenType.UNKNOWN, row0: row0.trim(), row23: row23.trim() };
+}
+
+/**
+ * Parse article reading bottom bar (Row 23)
+ * Example: " 瀏覽 第 1/5 頁 ( 18%)  目前顯示: 第 01~23 行  (y)回應(X%)推文(h)說明(←)離開 "
+ */
+export function parseArticleStatusBar(row23) {
+  if (!row23) return null;
+  if (!row23.includes('瀏覽') && !row23.includes('目前顯示:')) return null;
+
+  const pageMatch = row23.match(/第\s*(\d+)(?:\/(\d+))?\s*頁/);
+  const pctMatch = row23.match(/\(\s*(\d+)%\)/);
+  const lineMatch = row23.match(/第\s*(\d+)\s*~\s*(\d+)\s*行/);
+
+  if (!lineMatch && !pctMatch) return null;
+
+  return {
+    page: pageMatch ? parseInt(pageMatch[1], 10) : 1,
+    totalPages: pageMatch && pageMatch[2] ? parseInt(pageMatch[2], 10) : null,
+    percent: pctMatch ? parseInt(pctMatch[1], 10) : 0,
+    startLine: lineMatch ? parseInt(lineMatch[1], 10) : 1,
+    endLine: lineMatch ? parseInt(lineMatch[2], 10) : 23,
+  };
+}
+
+/**
+ * Parse post category selection screen
+ */
+export function parsePostCategories(lines) {
+  const cats = [];
+  for (const line of lines) {
+    const re = /(\d+)\.\s*\[([^\]]+)\]/g;
+    let m;
+    while ((m = re.exec(line)) !== null) {
+      cats.push({ num: m[1], label: m[2].trim() });
+    }
+  }
+  return cats;
+}
+
+/**
+ * Parse a Board List screen (Favorites / Hot Boards / Sub-boards)
+ * Rows 3..22
+ */
+export function parseBoardList(term) {
+  const boards = [];
+  for (let r = 3; r <= 22; r++) {
+    const raw = term.getLineText(r);
+    if (!raw || !raw.trim()) continue;
+    if (/^\s*[-─=]+/.test(raw)) continue;
+
+    const cursorPart = term.getSlice(r, 0, 2);
+    const hasCursor = cursorPart.includes('●') || cursorPart.includes('>');
+
+    // Extract index number from col 2..8
+    const idxStr = term.getSlice(r, 2, 8).trim();
+    const index = parseInt(idxStr, 10);
+    if (Number.isNaN(index)) continue;
+
+    // Folder entry in favorites (e.g. "◆ 我的資料夾" or "目錄")
+    if (raw.includes('◆') || term.getSlice(r, 23, 29).includes('目錄')) {
+      const folderName = term.getSlice(r, 10, 60).replace(/[ˇ●◆]/g, '').trim();
+      boards.push({
+        row: r,
+        index,
+        hasCursor,
+        isFolder: true,
+        name: folderName || `資料夾 #${index}`,
+        category: '目錄',
+        title: folderName,
+        popularity: '',
+        popNum: 0,
+        unread: false,
+      });
+      continue;
+    }
+
+    const unreadMark = term.getSlice(r, 8, 10);
+    const unread = unreadMark.includes('ˇ') || unreadMark.includes('●');
+
+    // Board English name around col 10..23
+    const nameSlice = term.getSlice(r, 10, 23).trim();
+    const nameMatch = nameSlice.match(/^([A-Za-z0-9_.\-]+)/);
+    if (!nameMatch) continue;
+    const name = nameMatch[1];
+
+    const category = term.getSlice(r, 23, 28).trim();
+    const title = term.getSlice(r, 28, 62).replace(/^[◎Σ●]\s*/, '').trim();
+    const popRaw = term.getSlice(r, 61, 68).trim();
+    const moderators = term.getSlice(r, 68, 80).trim();
+
+    // Parse popularity badge & numeric sort weight
+    let popularity = popRaw.replace(/^!/, '').trim();
+    let popNum = 0;
+    if (popularity.includes('爆')) {
+      popNum = 99999;
+      popularity = '爆';
+    } else if (popularity.toUpperCase() === 'HOT') {
+      popNum = 500;
+      popularity = 'HOT';
+    } else {
+      const n = parseInt(popularity, 10);
+      if (!Number.isNaN(n)) {
+        popNum = n;
+        popularity = String(n);
+      } else {
+        popularity = '';
+      }
+    }
+
+    boards.push({
+      row: r,
+      index,
+      hasCursor,
+      isFolder: false,
+      name,
+      category,
+      title,
+      popularity,
+      popNum,
+      moderators,
+      unread,
+    });
+  }
+  return boards;
+}
+
+/**
+ * Parse an Article List screen (rows 3..22)
+ */
+export function parseArticleList(term) {
+  const articles = [];
+  for (let r = 3; r <= 22; r++) {
+    const raw = term.getLineText(r);
+    if (!raw || !raw.trim()) continue;
+
+    const cursorPart = term.getSlice(r, 0, 2);
+    const hasCursor = cursorPart.includes('●') || cursorPart.includes('>');
+
+    const idxSlice = term.getSlice(r, 1, 8).replace(/[●>]/g, '').trim();
+    const isPinned = idxSlice.includes('★');
+    const num = isPinned ? -1 : parseInt(idxSlice, 10);
+    if (!isPinned && Number.isNaN(num)) continue;
+
+    const status = term.getSlice(r, 8, 9).trim();
+    const pushStr = term.getSlice(r, 9, 11).trim();
+    const date = term.getSlice(r, 11, 16).trim();
+    const author = term.getSlice(r, 17, 30).trim();
+    const titleRaw = term.getSlice(r, 30, 80).trim();
+
+    // Check push color from cell style for accurate 爆 / XX / 10+ / 1-9 badges
+    let pushNum = 0;
+    let pushLevel = 'none';
+    if (pushStr === '爆') {
+      pushNum = 100;
+      pushLevel = 'boom';
+    } else if (pushStr === 'XX') {
+      pushNum = -100;
+      pushLevel = 'xx';
+    } else if (/^X\d$/.test(pushStr)) {
+      pushNum = -parseInt(pushStr[1], 10) * 10;
+      pushLevel = 'boo';
+    } else if (/^\d+$/.test(pushStr)) {
+      pushNum = parseInt(pushStr, 10);
+      pushLevel = pushNum >= 10 ? 'warm' : 'cool';
+    }
+
+    const isDeleted = author === '-' || titleRaw.startsWith('(本文已被刪除)') || titleRaw.startsWith('(已被');
+
+    // Separate prefix (□, R:, 轉, Fw:) and clean title
+    let prefix = '';
+    let title = titleRaw;
+    const prefixMatch = titleRaw.match(/^(□|R:|轉|Fw:|◇)\s*(.*)$/);
+    if (prefixMatch) {
+      prefix = prefixMatch[1];
+      title = prefixMatch[2];
+    }
+
+    articles.push({
+      row: r,
+      num,
+      isPinned,
+      hasCursor,
+      status,
+      pushStr,
+      pushNum,
+      pushLevel,
+      date,
+      author,
+      prefix,
+      title,
+      titleRaw,
+      isDeleted,
+    });
+  }
+  return articles;
+}
+
+/**
+ * Parse collected full article lines into structured header, body blocks, pushes, and media.
+ * @param {Array<{lineNo: number, text: string, runs: Array}>} lineList
+ */
+export function parseFullArticle(lineList) {
+  let author = '';
+  let authorId = '';
+  let board = '';
+  let title = '';
+  let time = '';
+  let bodyStartIdx = 0;
+
+  // Check standard PTT 3-line header at the top
+  if (lineList.length >= 3) {
+    const l0 = (lineList[0]?.text || '').trim();
+    const l1 = (lineList[1]?.text || '').trim();
+    const l2 = (lineList[2]?.text || '').trim();
+
+    const authorMatch = l0.match(/^作者\s+(.+?)(?:\s+看板\s+(\S+))?\s*$/);
+    if (authorMatch) {
+      author = authorMatch[1].trim();
+      authorId = author.split(/[\s(]/)[0] || '';
+      board = authorMatch[2] ? authorMatch[2].trim() : '';
+      bodyStartIdx = 1;
+
+      const titleMatch = l1.match(/^標題\s+(.*)$/);
+      if (titleMatch) {
+        title = titleMatch[1].trim();
+        bodyStartIdx = 2;
+      }
+
+      const timeMatch = l2.match(/^時間\s+(.*)$/);
+      if (timeMatch) {
+        time = timeMatch[1].trim();
+        bodyStartIdx = 3;
+      }
+
+      // Skip horizontal divider line right below header (───────)
+      if (lineList[bodyStartIdx] && /^[─━\-=\s]+$/.test(lineList[bodyStartIdx].text)) {
+        bodyStartIdx++;
+      }
+    }
+  }
+
+  // Find where signature/pushes start ("※ 發信站: 批踢踢實業坊" or first push line)
+  let footerIdx = -1;
+  for (let i = bodyStartIdx; i < lineList.length; i++) {
+    const t = lineList[i].text.trim();
+    if (t.startsWith('※ 發信站:') || t.startsWith('※ 發信站：')) {
+      footerIdx = i;
+      break;
+    }
+  }
+
+  const pushRegex = /^(推|噓|→)\s+([A-Za-z0-9_]+)\s*:(.*?)(?:\s+(\d{1,3}(?:\.\d{1,3}){3}))?\s+(\d{2}\/\d{2}\s+\d{2}:\d{2})\s*$/;
+  const pushLooseRegex = /^(推|噓|→)\s+([A-Za-z0-9_]+)\s*:(.*)$/;
+
+  const bodyLines = [];
+  const metaLines = [];
+  const pushes = [];
+  let inPushes = false;
+  let floor = 0;
+  let pushCount = 0;
+  let booCount = 0;
+  let arrowCount = 0;
+
+  for (let i = bodyStartIdx; i < lineList.length; i++) {
+    const entry = lineList[i];
+    const trimmed = entry.text.trimEnd();
+    const trimmedStart = trimmed.trimStart();
+
+    if (footerIdx !== -1 && i >= footerIdx) {
+      const m = trimmedStart.match(pushRegex);
+      if (m) {
+        inPushes = true;
+        floor++;
+        const tag = m[1];
+        const user = m[2];
+        const content = m[3].trim();
+        const ip = m[4] || '';
+        const pushTime = m[5] || '';
+
+        if (tag === '推') pushCount++;
+        else if (tag === '噓') booCount++;
+        else arrowCount++;
+
+        pushes.push({
+          floor,
+          tag,
+          user,
+          content,
+          ip,
+          time: pushTime,
+          isOp: Boolean(authorId && user.toLowerCase() === authorId.toLowerCase()),
+          media: extractMediaUrls(content),
+        });
+        continue;
+      }
+
+      if (!inPushes && (trimmedStart.startsWith('※') || trimmedStart.startsWith('--'))) {
+        metaLines.push(trimmedStart);
+        continue;
+      }
+
+      // Loose push match after pushes started
+      if (inPushes) {
+        const ml = trimmedStart.match(pushLooseRegex);
+        if (ml) {
+          floor++;
+          const tag = ml[1];
+          const user = ml[2];
+          const content = ml[3].trim();
+          if (tag === '推') pushCount++;
+          else if (tag === '噓') booCount++;
+          else arrowCount++;
+
+          pushes.push({
+            floor,
+            tag,
+            user,
+            content,
+            ip: '',
+            time: '',
+            isOp: Boolean(authorId && user.toLowerCase() === authorId.toLowerCase()),
+            media: extractMediaUrls(content),
+          });
+          continue;
+        }
+      }
+    } else if (footerIdx === -1) {
+      // Fallback if article had no standard signature line
+      const m = trimmedStart.match(pushRegex);
+      if (m) {
+        inPushes = true;
+        floor++;
+        const tag = m[1];
+        const user = m[2];
+        const content = m[3].trim();
+        const ip = m[4] || '';
+        const pushTime = m[5] || '';
+        if (tag === '推') pushCount++;
+        else if (tag === '噓') booCount++;
+        else arrowCount++;
+
+        pushes.push({
+          floor,
+          tag,
+          user,
+          content,
+          ip,
+          time: pushTime,
+          isOp: Boolean(authorId && user.toLowerCase() === authorId.toLowerCase()),
+          media: extractMediaUrls(content),
+        });
+        continue;
+      }
+    }
+
+    if (!inPushes) {
+      bodyLines.push({
+        lineNo: entry.lineNo,
+        text: trimmed,
+        runs: entry.runs,
+        media: extractMediaUrls(trimmed),
+      });
+    }
+  }
+
+  // Trim trailing empty lines from body
+  while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].text.trim() === '') {
+    bodyLines.pop();
+  }
+
+  return {
+    author,
+    authorId,
+    board,
+    title,
+    time,
+    bodyLines,
+    metaLines,
+    pushes,
+    stats: {
+      total: pushes.length,
+      push: pushCount,
+      boo: booCount,
+      arrow: arrowCount,
+      score: pushCount - booCount,
+    },
+  };
+}
+
+/**
+ * Extract image and YouTube media URLs from a text line
+ */
+export function extractMediaUrls(text) {
+  if (!text || !text.includes('http')) return [];
+  const urlRegex = /https?:\/\/[^\s<>"'()[\]{}]+/gi;
+  const matches = text.match(urlRegex) || [];
+  const media = [];
+  const seen = new Set();
+
+  for (let rawUrl of matches) {
+    // Strip trailing punctuation
+    rawUrl = rawUrl.replace(/[.,;!?。，！？）】》]+$/, '');
+    if (seen.has(rawUrl)) continue;
+    seen.add(rawUrl);
+
+    // 1. Direct image extensions
+    if (/\.(?:jpg|jpeg|png|gif|webp)(?:\?.*)?$/i.test(rawUrl)) {
+      media.push({
+        type: 'image',
+        url: rawUrl,
+        src: toProxiedImage(rawUrl),
+      });
+      continue;
+    }
+
+    // 2. Imgur single-image page (https://imgur.com/abc1234 or https://m.imgur.com/abc1234)
+    const imgurMatch = rawUrl.match(/^https?:\/\/(?:m\.|www\.)?imgur\.com\/([A-Za-z0-9]{5,10})(?:\/)?$/i);
+    if (imgurMatch) {
+      const direct = `https://i.imgur.com/${imgurMatch[1]}.jpg`;
+      media.push({
+        type: 'image',
+        url: rawUrl,
+        src: toProxiedImage(direct),
+      });
+      continue;
+    }
+
+    // 3. YouTube video / shorts
+    const ytMatch =
+      rawUrl.match(/(?:youtube\.com\/watch\?[^#\s]*v=|youtu\.be\/|youtube\.com\/shorts\/)([A-Za-z0-9_-]{11})/i);
+    if (ytMatch) {
+      const videoId = ytMatch[1];
+      media.push({
+        type: 'youtube',
+        url: rawUrl,
+        videoId,
+        thumb: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      });
+      continue;
+    }
+  }
+
+  return media;
+}
+
+const PROXY_HOSTS = [
+  'i.imgur.com',
+  'imgur.com',
+  'm.imgur.com',
+  'pbs.twimg.com',
+  'i.redd.it',
+  'preview.redd.it',
+  'i.ibb.co',
+  'i.postimg.cc',
+  'upload.cc',
+  'meee.com.tw',
+  'i.meee.com.tw',
+];
+
+function toProxiedImage(url) {
+  try {
+    const u = new URL(url);
+    const h = u.hostname.toLowerCase();
+    if (PROXY_HOSTS.some((ph) => h === ph || h.endsWith('.' + ph))) {
+      return `/api/img?url=${encodeURIComponent(url)}`;
+    }
+  } catch {}
+  return url;
+}

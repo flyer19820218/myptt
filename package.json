@@ -1,0 +1,18 @@
+{
+  "name": "myptt",
+  "version": "1.0.0",
+  "description": "Mo PTT 風格網頁版 PTT 客戶端（完整登入、我的最愛、熱門看板、自動開圖、推文、發文、內建 BBS 終端機）",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "cf:dev": "npx wrangler dev",
+    "cf:deploy": "npx wrangler deploy"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
