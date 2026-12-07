@@ -30,14 +30,19 @@ const OPT_NAWS = 31;
  */
 export function bbsCharWidth(cp) {
   if (cp < 0x80) return 1;
-  // Latin-1 symbols commonly wide in Big5 (e.g., §, °, ±, ·, ×, ÷)
+  // Latin-1 symbols & Bopomofo tone marks (ˇ ˉ ˊ ˋ ˙) commonly wide (2 cols) in Big5/PTT
   if (
     cp === 0x00a7 ||
     cp === 0x00b0 ||
     cp === 0x00b1 ||
     cp === 0x00b7 ||
     cp === 0x00d7 ||
-    cp === 0x00f7
+    cp === 0x00f7 ||
+    cp === 0x02c7 ||
+    cp === 0x02c9 ||
+    cp === 0x02ca ||
+    cp === 0x02cb ||
+    cp === 0x02d9
   ) {
     return 2;
   }

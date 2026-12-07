@@ -118,10 +118,13 @@ export function detectScreen(term) {
   }
 
   // 7. Board List (Favorites, Hot Boards, All Boards, Sub-class)
-  if (row2.includes('編號') && row2.includes('看') && row2.includes('板') && (row2.includes('人氣') || row2.includes('敘'))) {
+  if (row2.includes('編號') && row2.includes('看') && row2.includes('板')) {
     let listKind = 'BOARD_LIST';
-    if (row0.includes('我的最愛') || row0.includes('Favorite')) listKind = 'FAVORITES';
-    else if (row0.includes('熱門看板') || row0.includes('Hot')) listKind = 'HOT_BOARDS';
+    if (row0.includes('我的最愛') || row0.includes('Favorite') || row0.includes('看板列表')) {
+      listKind = 'FAVORITES';
+    } else if (row0.includes('熱門看板') || row0.includes('Hot')) {
+      listKind = 'HOT_BOARDS';
+    }
     return { type: ScreenType.BOARD_LIST, listKind, header: row0.trim() };
   }
 
@@ -193,7 +196,7 @@ export function parsePostCategories(lines) {
 
 /**
  * Parse a Board List screen (Favorites / Hot Boards / Sub-boards)
- * Rows 3..22
+ * Rows 3..22 — resilient regex-based parser (immune to 1-col vs 2-col symbol shifts)
  */
 export function parseBoardList(term) {
   const boards = [];
@@ -202,17 +205,25 @@ export function parseBoardList(term) {
     if (!raw || !raw.trim()) continue;
     if (/^\s*[-─=]+/.test(raw)) continue;
 
-    const cursorPart = term.getSlice(r, 0, 2);
-    const hasCursor = cursorPart.includes('●') || cursorPart.includes('>');
+    // Match optional cursor (● or >), index number, and rest of row
+    const m = raw.match(/^\s*([●>])?\s*(\d+)\s+(.*)$/);
+    if (!m) continue;
 
-    // Extract index number from col 2..8
-    const idxStr = term.getSlice(r, 2, 8).trim();
-    const index = parseInt(idxStr, 10);
+    const hasCursor = Boolean(m[1]);
+    const index = parseInt(m[2], 10);
     if (Number.isNaN(index)) continue;
 
-    // Folder entry in favorites (e.g. "◆ 我的資料夾" or "目錄")
-    if (raw.includes('◆') || term.getSlice(r, 23, 29).includes('目錄')) {
-      const folderName = term.getSlice(r, 10, 60).replace(/[ˇ●◆]/g, '').trim();
+    const rest = m[3];
+
+    // Skip favorite divider lines like "-----------"
+    if (/^[-─=]{4,}/.test(rest.trim())) continue;
+
+    // Folder entry in favorites (e.g. "◆ 我的資料夾  目錄" or "我的最愛目錄")
+    if (rest.includes('◆') || /\s目錄\s/.test(rest) || rest.includes('我的最愛目錄')) {
+      const folderName = rest
+        .replace(/[ˇ●◆]/g, '')
+        .replace(/目錄.*$/, '')
+        .trim();
       boards.push({
         row: r,
         index,
@@ -220,7 +231,7 @@ export function parseBoardList(term) {
         isFolder: true,
         name: folderName || `資料夾 #${index}`,
         category: '目錄',
-        title: folderName,
+        title: folderName || '點擊展開資料夾',
         popularity: '',
         popNum: 0,
         unread: false,
@@ -228,37 +239,55 @@ export function parseBoardList(term) {
       continue;
     }
 
-    const unreadMark = term.getSlice(r, 8, 10);
-    const unread = unreadMark.includes('ˇ') || unreadMark.includes('●');
+    // Optional unread marker before board name (ˇ, ●, ♥, ★)
+    const unreadMatch = rest.match(/^([ˇ●♥★])\s*(.*)$/);
+    const unread = Boolean(unreadMatch);
+    const afterMark = unreadMatch ? unreadMatch[2] : rest.trimStart();
 
-    // Board English name around col 10..23
-    const nameSlice = term.getSlice(r, 10, 23).trim();
-    const nameMatch = nameSlice.match(/^([A-Za-z0-9_.\-]+)/);
+    // Board English name (first ASCII token)
+    const nameMatch = afterMark.match(/^([A-Za-z0-9_.\-]+)\s*(.*)$/);
     if (!nameMatch) continue;
+
     const name = nameMatch[1];
+    const tail = nameMatch[2] || '';
 
-    const category = term.getSlice(r, 23, 28).trim();
-    const title = term.getSlice(r, 28, 62).replace(/^[◎Σ●]\s*/, '').trim();
-    const popRaw = term.getSlice(r, 61, 68).trim();
-    const moderators = term.getSlice(r, 68, 80).trim();
-
-    // Parse popularity badge & numeric sort weight
-    let popularity = popRaw.replace(/^!/, '').trim();
+    // Parse category + title (usually "綜合 ◎[八卦] ...   爆!mod1/mod2")
+    let category = '';
+    let title = '';
+    let popularity = '';
     let popNum = 0;
-    if (popularity.includes('爆')) {
-      popNum = 99999;
-      popularity = '爆';
-    } else if (popularity.toUpperCase() === 'HOT') {
-      popNum = 500;
-      popularity = 'HOT';
-    } else {
-      const n = parseInt(popularity, 10);
-      if (!Number.isNaN(n)) {
-        popNum = n;
-        popularity = String(n);
+
+    // Split around the board icon marker ◎ or Σ or ● if present
+    const markerIdx = tail.search(/[◎Σ●]/);
+    if (markerIdx !== -1) {
+      category = tail.slice(0, markerIdx).trim();
+      const afterMarker = tail.slice(markerIdx + 1).trim();
+
+      // Extract popularity near end before moderators (e.g. "爆", "HOT", "1234", "!560")
+      const popMatch = afterMarker.match(/(?:^|\s)(爆|HOT|\d{1,5})(?:!|\s+[A-Za-z0-9_/.-]+)?\s*$/i);
+      if (popMatch) {
+        const pRaw = popMatch[1];
+        title = afterMarker.slice(0, popMatch.index).trim();
+        if (pRaw === '爆') {
+          popularity = '爆';
+          popNum = 99999;
+        } else if (pRaw.toUpperCase() === 'HOT') {
+          popularity = 'HOT';
+          popNum = 500;
+        } else {
+          const n = parseInt(pRaw, 10);
+          if (!Number.isNaN(n)) {
+            popularity = String(n);
+            popNum = n;
+          }
+        }
       } else {
-        popularity = '';
+        title = afterMarker;
       }
+    } else {
+      // Fallback: slice columns safely if no ◎ marker
+      category = term.getSlice(r, 23, 28).trim();
+      title = tail.trim();
     }
 
     boards.push({
@@ -271,7 +300,7 @@ export function parseBoardList(term) {
       title,
       popularity,
       popNum,
-      moderators,
+      moderators: '',
       unread,
     });
   }
@@ -280,26 +309,51 @@ export function parseBoardList(term) {
 
 /**
  * Parse an Article List screen (rows 3..22)
+ * Resilient regex anchored on valid month/day (1..12/01..31) — handles 6-digit article numbers!
  */
 export function parseArticleList(term) {
   const articles = [];
+  const rowRe =
+    /^\s*([●>])?\s*(★|\d+)\s*([+msM!~DS=])?\s*(爆|XX|X\d|\d{1,2})??\s*((?:1[0-2]|0?[1-9])\/\d{2})\s+(\S+)\s+(.*)$/;
+
   for (let r = 3; r <= 22; r++) {
     const raw = term.getLineText(r);
     if (!raw || !raw.trim()) continue;
 
-    const cursorPart = term.getSlice(r, 0, 2);
-    const hasCursor = cursorPart.includes('●') || cursorPart.includes('>');
+    let hasCursor = false;
+    let isPinned = false;
+    let num = -1;
+    let status = '';
+    let pushStr = '';
+    let date = '';
+    let author = '';
+    let titleRaw = '';
 
-    const idxSlice = term.getSlice(r, 1, 8).replace(/[●>]/g, '').trim();
-    const isPinned = idxSlice.includes('★');
-    const num = isPinned ? -1 : parseInt(idxSlice, 10);
+    const m = raw.match(rowRe);
+    if (m) {
+      hasCursor = Boolean(m[1]);
+      isPinned = m[2] === '★';
+      num = isPinned ? -1 : parseInt(m[2], 10);
+      status = (m[3] || '').trim();
+      pushStr = (m[4] || '').trim();
+      date = (m[5] || '').trim();
+      author = (m[6] || '').trim();
+      titleRaw = (m[7] || '').trim();
+    } else {
+      const cursorPart = term.getSlice(r, 0, 2);
+      hasCursor = cursorPart.includes('●') || cursorPart.includes('>');
+      const idxSlice = term.getSlice(r, 1, 8).replace(/[●>]/g, '').trim();
+      isPinned = idxSlice.includes('★');
+      num = isPinned ? -1 : parseInt(idxSlice, 10);
+      if (!isPinned && Number.isNaN(num)) continue;
+      status = term.getSlice(r, 8, 9).trim();
+      pushStr = term.getSlice(r, 9, 11).trim();
+      date = term.getSlice(r, 11, 16).trim();
+      author = term.getSlice(r, 17, 30).trim();
+      titleRaw = term.getSlice(r, 30, 80).trim();
+    }
+
     if (!isPinned && Number.isNaN(num)) continue;
-
-    const status = term.getSlice(r, 8, 9).trim();
-    const pushStr = term.getSlice(r, 9, 11).trim();
-    const date = term.getSlice(r, 11, 16).trim();
-    const author = term.getSlice(r, 17, 30).trim();
-    const titleRaw = term.getSlice(r, 30, 80).trim();
 
     // Check push color from cell style for accurate 爆 / XX / 10+ / 1-9 badges
     let pushNum = 0;

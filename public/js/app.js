@@ -508,8 +508,10 @@ function renderBoardList() {
   });
 
   if (filtered.length === 0) {
-    els.boardListContainer.innerHTML =
-      '<div class="empty-state">沒有符合的看板（可到「主選單」直達任意看板）</div>';
+    const hint = !state.webMode && state.boardListMode === 'favorites'
+      ? '<div class="empty-state">目前沒有顯示看板（若你的 PTT 帳號尚未設定我的最愛，可點右上「＋收藏」新增，或點「&gt;_」終端機查看原始畫面）</div>'
+      : '<div class="empty-state">沒有符合的看板（可到「主選單」直達任意看板）</div>';
+    els.boardListContainer.innerHTML = hint;
     return;
   }
 
@@ -517,14 +519,14 @@ function renderBoardList() {
     .map((b) => {
       if (b.isFolder) {
         return `
-          <div class="board-item" data-folder="1">
+          <div class="board-item" data-folder-idx="${b.index}" data-folder-name="${escapeHtml(b.name)}">
             <div class="board-pop">📁</div>
             <div class="board-info">
               <div class="board-name-row">
                 <span class="board-name">${escapeHtml(b.name)}</span>
                 <span class="board-cat">資料夾</span>
               </div>
-              <div class="board-desc">（我的最愛資料夾，請使用終端機或主選單直達）</div>
+              <div class="board-desc">點擊展開此資料夾內的看板</div>
             </div>
           </div>
         `;
@@ -1189,11 +1191,21 @@ function bindEvents() {
 
   // Board filter & clicks
   els.boardFilterInput.addEventListener('input', renderBoardList);
-  els.boardListContainer.addEventListener('click', (e) => {
+  els.boardListContainer.addEventListener('click', async (e) => {
     const item = e.target.closest('.board-item');
     if (!item) return;
-    if (item.dataset.folder) {
-      showToast('資料夾請點右上角「>_」終端機展開，或用主選單直達看板');
+    if (item.dataset.folderIdx) {
+      setLoading(true);
+      try {
+        state.boards = await client.openFavoriteFolder(Number(item.dataset.folderIdx));
+        renderBoardList();
+        els.topbarTitle.textContent = item.dataset.folderName || '資料夾';
+        els.topbarSub.textContent = `共 ${state.boards.length} 個項目`;
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     if (item.dataset.board) {

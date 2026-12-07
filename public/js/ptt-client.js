@@ -399,10 +399,39 @@ export class PttClient {
   getFavorites() {
     return this.enqueue(async () => {
       await this.goMainMenu();
-      this.sendText('f\r');
-      await this.waitFor((s) => s.type === ScreenType.BOARD_LIST, 8000, false);
+      const beforeRev = this.term.revision;
+      this.sendText('f');
+      await sleep(80);
+      this.sendText('\r');
+      await this.waitFor(
+        (s, t) => t.revision > beforeRev && s.type === ScreenType.BOARD_LIST,
+        8000,
+        false
+      );
 
       return await this._collectBoardListPages(4);
+    });
+  }
+
+  /**
+   * Enter a Favorites folder by its 1-based index
+   */
+  openFavoriteFolder(folderIndex) {
+    return this.enqueue(async () => {
+      const cur = detectScreen(this.term);
+      if (cur.type !== ScreenType.BOARD_LIST) {
+        throw new Error('目前不在我的最愛列表');
+      }
+      const beforeRev = this.term.revision;
+      this.sendText(`${folderIndex}\r`);
+      await sleep(160);
+      this.sendText(KEY_RIGHT);
+      await this.waitFor(
+        (s, t) => t.revision > beforeRev && s.type === ScreenType.BOARD_LIST,
+        6000,
+        false
+      );
+      return await this._collectBoardListPages(3);
     });
   }
 
