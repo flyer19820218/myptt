@@ -2,10 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=19';
-import { WebPttClient } from './web-ptt-client.js?v=19';
-import { filenameToAid } from './ptt-parser.js?v=19';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=19';
+import { PttClient } from './ptt-client.js?v=20';
+import { WebPttClient } from './web-ptt-client.js?v=20';
+import { filenameToAid } from './ptt-parser.js?v=20';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=20';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -27,9 +27,34 @@ const QUICK_BOARDS = [
 
 const STORAGE_KEYS = {
   USER: 'myptt_user',
+  PASS: 'myptt_pass_local',
+  AUTO_LOGIN: 'myptt_auto_login',
   RECENT: 'myptt_recent_boards',
   SETTINGS: 'myptt_settings',
 };
+
+function saveLocalCreds(username, password) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.USER, username.trim());
+    localStorage.setItem(STORAGE_KEYS.PASS, btoa(unescape(encodeURIComponent(password))));
+    localStorage.setItem(STORAGE_KEYS.AUTO_LOGIN, '1');
+  } catch {}
+}
+
+function loadLocalPass() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.PASS);
+    if (!raw) return '';
+    return decodeURIComponent(escape(atob(raw)));
+  } catch {
+    return '';
+  }
+}
+
+function clearLocalPass() {
+  localStorage.removeItem(STORAGE_KEYS.PASS);
+  localStorage.setItem(STORAGE_KEYS.AUTO_LOGIN, '0');
+}
 
 const defaultSettings = {
   theme: 'dark',
@@ -111,6 +136,8 @@ const state = {
   pushUserFilter: '',
   pushType: '1', // 1=推, 2=噓, 3=→
   loading: false,
+  reconnecting: false,
+  hadLoggedInSession: false,
   scrollPositions: {},
 };
 
@@ -142,6 +169,7 @@ const els = {
   inputPass: $('inputPass'),
   chkUtf8: $('chkUtf8'),
   chkRememberUser: $('chkRememberUser'),
+  chkAutoLogin: $('chkAutoLogin'),
   loginError: $('loginError'),
   btnLoginSubmit: $('btnLoginSubmit'),
   btnGuestLogin: $('btnGuestLogin'),
@@ -255,11 +283,14 @@ function activeClient() {
 }
 
 function isSessionActive() {
-  return state.webMode || client.loggedIn;
+  return state.webMode || client.loggedIn || state.hadLoggedInSession;
 }
 
 function currentUserLabel() {
-  return state.webMode ? '免帳號模式（唯讀）' : client.username;
+  if (state.webMode) return '免帳號模式（唯讀）';
+  if (state.reconnecting) return `${client.username || localStorage.getItem(STORAGE_KEYS.USER) || ''} · 重連中…`;
+  if (!client.loggedIn && state.hadLoggedInSession) return `${client.username || ''} · 待重連`;
+  return client.username;
 }
 
 function applySettings() {
@@ -417,43 +448,107 @@ function askKickDuplicate() {
 }
 
 // ---------- Login Flow ----------
-async function handleLogin(username, password) {
+async function handleLogin(username, password, { silent = false } = {}) {
   state.webMode = false;
   els.loginError.classList.add('hidden');
   els.btnLoginSubmit.disabled = true;
   els.btnGuestLogin.disabled = true;
   setLoading(true);
-  els.topbarSub.textContent = '正在連線至 PTT…';
+  if (!silent) {
+    els.topbarSub.textContent = '正在連線至 PTT…';
+  }
 
   try {
     await client.login({
       username,
       password,
       utf8Mode: els.chkUtf8.checked,
-      onPromptKick: askKickDuplicate,
+      onPromptKick: silent ? async () => true : askKickDuplicate,
     });
 
-    if (els.chkRememberUser.checked) {
-      localStorage.setItem(STORAGE_KEYS.USER, username.trim());
+    state.hadLoggedInSession = true;
+
+    if (els.chkAutoLogin.checked) {
+      saveLocalCreds(username, password);
     } else {
-      localStorage.removeItem(STORAGE_KEYS.USER);
+      clearLocalPass();
+      if (els.chkRememberUser.checked) {
+        localStorage.setItem(STORAGE_KEYS.USER, username.trim());
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.USER);
+      }
     }
 
     els.settingsAccountInfo.textContent = `目前登入帳號：${client.username}（完整模式）`;
     els.btnLogout.textContent = '登出';
     els.btnLogout.classList.remove('hidden');
 
-    showToast(`歡迎回來，${client.username}！`);
+    if (!silent) {
+      showToast(`歡迎回來，${client.username}！`);
+    }
     await openFavorites();
   } catch (err) {
     els.loginError.textContent = err.message || '登入失敗，請稍後再試。';
     els.loginError.classList.remove('hidden');
     els.topbarSub.textContent = '登入失敗';
+    if (silent) {
+      showView('login');
+    }
   } finally {
     els.btnLoginSubmit.disabled = false;
     els.btnGuestLogin.disabled = false;
     setLoading(false);
   }
+}
+
+/**
+ * Silently reconnect in the background after iOS PWA freezes & drops WebSocket.
+ * Keeps the user's current view (article/board/favorites) intact without kicking to login!
+ */
+let _reconnectPromise = null;
+async function ensureBbsConnected({ showSuccessToast = false } = {}) {
+  if (state.webMode) return false;
+  if (client.connected && client.loggedIn) return true;
+  if (_reconnectPromise) return _reconnectPromise;
+
+  const savedUser = (localStorage.getItem(STORAGE_KEYS.USER) || els.inputUser.value || '').trim();
+  const savedPass = loadLocalPass() || els.inputPass.value;
+  const allowAuto = localStorage.getItem(STORAGE_KEYS.AUTO_LOGIN) === '1' || els.chkAutoLogin.checked;
+
+  if (!allowAuto || !savedUser || !savedPass) {
+    return false;
+  }
+
+  _reconnectPromise = (async () => {
+    state.reconnecting = true;
+    updateTopbar();
+    try {
+      await client.login({
+        username: savedUser,
+        password: savedPass,
+        utf8Mode: els.chkUtf8.checked,
+        // On background resume, any duplicate session is almost always our own frozen iOS socket
+        onPromptKick: async () => true,
+      });
+      state.hadLoggedInSession = true;
+      els.settingsAccountInfo.textContent = `目前登入帳號：${client.username}（完整模式）`;
+      els.btnLogout.textContent = '登出';
+      els.btnLogout.classList.remove('hidden');
+      if (showSuccessToast) {
+        showToast('已自動重新連線 PTT', 1800);
+      }
+      return true;
+    } catch (err) {
+      console.warn('[AutoReconnect failed]', err?.message);
+      return false;
+    } finally {
+      state.reconnecting = false;
+      _reconnectPromise = null;
+      updateTopbar();
+    }
+  })();
+
+  return _reconnectPromise;
 }
 
 async function startGuestWebMode() {
@@ -501,6 +596,14 @@ async function openFavorites() {
   setLoading(true);
 
   try {
+    if (!state.webMode && !client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) {
+        showToast('連線已中斷，請重新登入');
+        showView('login');
+        return;
+      }
+    }
     state.boards = await activeClient().getFavorites();
     renderBoardList();
     updateTopbar();
@@ -756,6 +859,9 @@ async function openBoard(boardName) {
   setLoading(true);
 
   try {
+    if (!state.webMode && !client.loggedIn) {
+      await ensureBbsConnected();
+    }
     let res = await activeClient().enterBoard(target);
     // Safety net: if logged-in BBS returned 0 normal articles, fallback to Web PTT view
     if (!state.webMode && (!res.articles || res.articles.length === 0)) {
@@ -1173,17 +1279,29 @@ async function handleSubmitPush(e) {
   const text = els.pushInput.value.trim();
   if (!text) return;
 
-  if (state.webMode || !client.loggedIn) {
+  if (state.webMode) {
     showToast('免帳號模式無法推文，請點上方「主選單 → 登入 PTT」', 3200);
     return;
+  }
+
+  els.btnPushSend.disabled = true;
+  setLoading(true);
+
+  if (!client.loggedIn) {
+    showToast('正在自動重連 PTT…', 1800);
+    const ok = await ensureBbsConnected();
+    if (!ok) {
+      els.btnPushSend.disabled = false;
+      setLoading(false);
+      showToast('連線已中斷，請重新登入後再推文', 3200);
+      showView('login');
+      return;
+    }
   }
 
   const boardName = state.currentArticleData?.board || state.currentBoard || '';
   const articleUrl = extractCurrentArticleUrl();
   const aid = state.currentArticleMeta?.aid || filenameToAid(articleUrl);
-
-  els.btnPushSend.disabled = true;
-  setLoading(true);
 
   try {
     await client.pushArticle({
@@ -1220,6 +1338,10 @@ async function openPostModal() {
 
   try {
     setLoading(true);
+    if (!client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) throw new Error('連線已中斷，請重新登入後再發文');
+    }
     const cats = await client.fetchBoardPostCategories(state.currentBoard);
     if (cats && cats.length > 0) {
       els.postCatWrap.classList.remove('hidden');
@@ -1349,13 +1471,29 @@ function bindEvents() {
   });
 
   client.on('disconnected', () => {
-    showToast('PTT 連線已中斷，請重新登入', 3500);
-    els.settingsAccountInfo.textContent = '連線已中斷';
-    els.btnLogout.classList.add('hidden');
-    if (state.currentView !== 'terminal') {
-      showView('login');
+    // Do NOT kick user out of the article/board they are currently reading when iOS freezes background tabs!
+    updateTopbar();
+    if (document.visibilityState === 'visible' && state.hadLoggedInSession && !state.webMode) {
+      const canAuto = localStorage.getItem(STORAGE_KEYS.AUTO_LOGIN) === '1' && loadLocalPass();
+      if (canAuto) {
+        ensureBbsConnected({ showSuccessToast: true });
+      } else {
+        showToast('PTT 連線已中斷（可繼續閱讀，互動時將提示重登）', 3200);
+      }
     }
   });
+
+  // Seamless auto-reconnect whenever user switches back from LINE / other iPhone apps!
+  const handleResume = () => {
+    if (document.visibilityState !== 'visible') return;
+    if (state.webMode || state.currentView === 'login') return;
+    if (!client.connected || !client.loggedIn) {
+      ensureBbsConnected({ showSuccessToast: true });
+    }
+  };
+  document.addEventListener('visibilitychange', handleResume);
+  window.addEventListener('pageshow', handleResume);
+  window.addEventListener('online', handleResume);
 
   // Topbar
   els.btnBack.addEventListener('click', handleBack);
@@ -1627,11 +1765,14 @@ function bindEvents() {
   els.btnLogout.addEventListener('click', () => {
     const wasWeb = state.webMode;
     state.webMode = false;
+    state.hadLoggedInSession = false;
+    clearLocalPass();
+    els.inputPass.value = '';
     client.disconnect();
     els.btnLogout.classList.add('hidden');
     els.settingsAccountInfo.textContent = '目前未登入';
     showView('login');
-    showToast(wasWeb ? '請輸入 PTT 帳號密碼登入' : '已登出並斷開連線');
+    showToast(wasWeb ? '請輸入 PTT 帳號密碼登入' : '已登出並清除本機自動登入密碼');
   });
 
   window.addEventListener('resize', () => terminalView.fitFontSize());
@@ -1792,14 +1933,24 @@ function init() {
   bindEvents();
 
   const savedUser = localStorage.getItem(STORAGE_KEYS.USER);
+  const savedPass = loadLocalPass();
+  const autoLoginEnabled = localStorage.getItem(STORAGE_KEYS.AUTO_LOGIN) !== '0';
+
   if (savedUser) {
     els.inputUser.value = savedUser;
   }
+  els.chkAutoLogin.checked = autoLoginEnabled;
 
   showView('login');
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
+  // If user previously enabled auto-login and saved credentials on this device, log in automatically!
+  if (autoLoginEnabled && savedUser && savedPass) {
+    els.inputPass.value = savedPass;
+    handleLogin(savedUser, savedPass, { silent: true });
   }
 }
 
