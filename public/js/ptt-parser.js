@@ -91,15 +91,22 @@ export function detectScreen(term) {
   if (full.includes('發表文章於【') && (full.includes('標題：') || full.includes('標題:'))) {
     return { type: ScreenType.POST_TITLE };
   }
-  if (full.includes('收信人：') || full.includes('收信人:') || full.includes('請輸入收信人')) {
-    return { type: ScreenType.MAIL_TO };
-  }
+  // Check MAIL_TITLE BEFORE MAIL_TO because PTT keeps recipient info above the subject line!
   if (
-    (full.includes('主題：') || full.includes('主題:') || full.includes('請輸入標題')) &&
+    (/主\s*題\s*[:：]|標\s*題\s*[:：]|請輸入標題/.test(full)) &&
     !full.includes('發表文章於【') &&
-    !row2.includes('編號')
+    !row2.includes('編號') &&
+    !row23.includes('編輯文章')
   ) {
     return { type: ScreenType.MAIL_TITLE };
+  }
+  if (
+    full.includes('使用者代號') ||
+    full.includes('請輸入收信人') ||
+    full.includes('收信人：') ||
+    full.includes('收信人:')
+  ) {
+    return { type: ScreenType.MAIL_TO };
   }
 
   // 3. Push prompt on row 23 (takes precedence over ARTICLE_VIEW / ARTICLE_LIST)
