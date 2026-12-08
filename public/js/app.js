@@ -2,10 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=20';
-import { WebPttClient } from './web-ptt-client.js?v=20';
-import { filenameToAid } from './ptt-parser.js?v=20';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=20';
+import { PttClient } from './ptt-client.js?v=21';
+import { WebPttClient } from './web-ptt-client.js?v=21';
+import { filenameToAid } from './ptt-parser.js?v=21';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=21';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -29,9 +29,61 @@ const STORAGE_KEYS = {
   USER: 'myptt_user',
   PASS: 'myptt_pass_local',
   AUTO_LOGIN: 'myptt_auto_login',
+  LAST_STATE: 'myptt_last_state',
   RECENT: 'myptt_recent_boards',
   SETTINGS: 'myptt_settings',
 };
+
+const STATE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+function saveLastSessionState() {
+  if (!isSessionActive() || state.currentView === 'login' || state.currentView === 'terminal') {
+    return;
+  }
+  try {
+    const snap = {
+      view: state.currentView,
+      webMode: state.webMode,
+      activeTopTab: state.activeTopTab,
+      boardListMode: state.boardListMode,
+      currentBoard: state.currentBoard,
+      readerSource: state.readerSource,
+      articleMeta: state.currentArticleMeta
+        ? {
+            href: state.currentArticleMeta.href || '',
+            aid: state.currentArticleMeta.aid || '',
+            num: state.currentArticleMeta.num || 0,
+            isPinned: Boolean(state.currentArticleMeta.isPinned),
+            title: state.currentArticleMeta.title || '',
+            titleRaw: state.currentArticleMeta.titleRaw || '',
+            author: state.currentArticleMeta.author || '',
+            date: state.currentArticleMeta.date || '',
+            boardName: state.currentArticleMeta.boardName || state.currentBoard || '',
+          }
+        : null,
+      scrollTop: Math.round(els.mainContent?.scrollTop || 0),
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(STORAGE_KEYS.LAST_STATE, JSON.stringify(snap));
+  } catch {}
+}
+
+function loadLastSessionState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.LAST_STATE);
+    if (!raw) return null;
+    const snap = JSON.parse(raw);
+    if (!snap || !snap.view || !snap.savedAt) return null;
+    if (Date.now() - snap.savedAt > STATE_TTL_MS) return null;
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+function clearLastSessionState() {
+  localStorage.removeItem(STORAGE_KEYS.LAST_STATE);
+}
 
 function saveLocalCreds(username, password) {
   try {
@@ -384,6 +436,7 @@ function showView(viewName, { restoreScroll = false } = {}) {
     requestAnimationFrame(() => {
       els.mainContent.scrollTop = targetTop;
     });
+    saveLastSessionState();
   }
 }
 
@@ -1404,9 +1457,17 @@ async function handleBack() {
       setLoading(false);
     }
     if (state.readerSource === 'hotArticles') {
-      showView('hotArticles', { restoreScroll: true });
+      if (state.hotArticles.length === 0) {
+        await openHotArticles();
+      } else {
+        showView('hotArticles', { restoreScroll: true });
+      }
     } else {
-      showView('articles', { restoreScroll: true });
+      if (state.articles.length === 0 && state.currentBoard) {
+        await openBoard(state.currentBoard);
+      } else {
+        showView('articles', { restoreScroll: true });
+      }
     }
     return;
   }
@@ -1483,8 +1544,22 @@ function bindEvents() {
     }
   });
 
-  // Seamless auto-reconnect whenever user switches back from LINE / other iPhone apps!
+  // Save exact reading state right before iOS freezes or closes the PWA, and silently reconnect on resume!
+  let scrollSaveTimer = null;
+  els.mainContent.addEventListener(
+    'scroll',
+    () => {
+      clearTimeout(scrollSaveTimer);
+      scrollSaveTimer = setTimeout(saveLastSessionState, 250);
+    },
+    { passive: true }
+  );
+
   const handleResume = () => {
+    if (document.visibilityState === 'hidden') {
+      saveLastSessionState();
+      return;
+    }
     if (document.visibilityState !== 'visible') return;
     if (state.webMode || state.currentView === 'login') return;
     if (!client.connected || !client.loggedIn) {
@@ -1492,6 +1567,7 @@ function bindEvents() {
     }
   };
   document.addEventListener('visibilitychange', handleResume);
+  window.addEventListener('pagehide', saveLastSessionState);
   window.addEventListener('pageshow', handleResume);
   window.addEventListener('online', handleResume);
 
@@ -1767,6 +1843,7 @@ function bindEvents() {
     state.webMode = false;
     state.hadLoggedInSession = false;
     clearLocalPass();
+    clearLastSessionState();
     els.inputPass.value = '';
     client.disconnect();
     els.btnLogout.classList.add('hidden');
@@ -1927,8 +2004,120 @@ function bindSwipeBackGesture() {
   }, { passive: true });
 }
 
+function restoreScrollSmoothly(targetTop) {
+  if (!targetTop || targetTop <= 0) return;
+  const apply = () => {
+    els.mainContent.scrollTop = targetTop;
+  };
+  requestAnimationFrame(apply);
+  setTimeout(apply, 180);
+  setTimeout(apply, 550);
+}
+
+async function restorePreviousSession(snap, { hasAutoLogin, savedUser, savedPass }) {
+  // Restore guest web mode session directly
+  if (snap.webMode) {
+    state.webMode = true;
+    els.settingsAccountInfo.textContent = '免帳號試逛模式（唯讀）';
+    els.btnLogout.textContent = '登入 PTT';
+    els.btnLogout.classList.remove('hidden');
+  } else if (hasAutoLogin) {
+    // Mark session active right away so we can render the exact saved page immediately
+    // while BBS reconnects silently in the background!
+    state.webMode = false;
+    state.hadLoggedInSession = true;
+    client.username = savedUser;
+    els.settingsAccountInfo.textContent = `目前登入帳號：${savedUser}（完整模式）`;
+    els.btnLogout.textContent = '登出';
+    els.btnLogout.classList.remove('hidden');
+  } else {
+    return false;
+  }
+
+  if (snap.activeTopTab) setActiveTopTab(snap.activeTopTab);
+
+  // 1. Reader view (with Web URL -> opens instantly in 0.3s while BBS reconnects in background!)
+  if (snap.view === 'reader' && snap.articleMeta && snap.articleMeta.href) {
+    if (!snap.webMode && hasAutoLogin) {
+      ensureBbsConnected({ showSuccessToast: false });
+    }
+    state.currentBoard = snap.currentBoard || snap.articleMeta.boardName || '';
+    await openArticle(snap.articleMeta, { source: snap.readerSource || 'articles' });
+    restoreScrollSmoothly(snap.scrollTop);
+    return true;
+  }
+
+  // 2. Hot Articles view
+  if (snap.view === 'hotArticles') {
+    if (!snap.webMode && hasAutoLogin) {
+      ensureBbsConnected({ showSuccessToast: false });
+    }
+    await openHotArticles();
+    restoreScrollSmoothly(snap.scrollTop);
+    return true;
+  }
+
+  // 3. Board Articles view (e.g. Stock / iOS)
+  if (snap.view === 'articles' && snap.currentBoard) {
+    if (!snap.webMode && hasAutoLogin) {
+      // Load board instantly via Web PTT if BBS isn't connected yet, while reconnecting BBS in background!
+      ensureBbsConnected({ showSuccessToast: false });
+      state.currentBoard = snap.currentBoard;
+      state.boardViaWeb = true;
+      showView('articles');
+      els.articleListContainer.innerHTML = `<div class="empty-state">正在恢復 ${escapeHtml(snap.currentBoard)} 看板…</div>`;
+      setLoading(true);
+      try {
+        const webRes = await webClient.enterBoard(snap.currentBoard);
+        state.currentBoard = webRes.boardName || snap.currentBoard;
+        state.articles = webRes.articles;
+        state.pinned = webRes.pinned;
+        renderArticles();
+        updateTopbar();
+        restoreScrollSmoothly(snap.scrollTop);
+        return true;
+      } catch {
+        // Fallback to full login -> board
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      await openBoard(snap.currentBoard);
+      restoreScrollSmoothly(snap.scrollTop);
+      return true;
+    }
+  }
+
+  // 4. Main Menu view
+  if (snap.view === 'menu') {
+    if (!snap.webMode && hasAutoLogin) {
+      ensureBbsConnected({ showSuccessToast: false });
+    }
+    openMainMenu();
+    restoreScrollSmoothly(snap.scrollTop);
+    return true;
+  }
+
+  // 5. Boards view (Favorites / Hot Boards)
+  if (snap.view === 'boards') {
+    if (snap.webMode) {
+      if (snap.boardListMode === 'hot') await openHotBoards();
+      else await openFavorites();
+      restoreScrollSmoothly(snap.scrollTop);
+      return true;
+    }
+    if (hasAutoLogin) {
+      await handleLogin(savedUser, savedPass, { silent: true });
+      restoreScrollSmoothly(snap.scrollTop);
+      return true;
+    }
+  }
+
+  return false;
+}
+
 // ---------- Init ----------
-function init() {
+async function init() {
   applySettings();
   bindEvents();
 
@@ -1947,9 +2136,24 @@ function init() {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 
-  // If user previously enabled auto-login and saved credentials on this device, log in automatically!
-  if (autoLoginEnabled && savedUser && savedPass) {
+  const hasAutoLogin = Boolean(autoLoginEnabled && savedUser && savedPass);
+  if (hasAutoLogin) {
     els.inputPass.value = savedPass;
+  }
+
+  // Try restoring the exact page & scroll position the user was viewing before iOS killed/reloaded the PWA!
+  const lastSnap = loadLastSessionState();
+  if (lastSnap) {
+    const restored = await restorePreviousSession(lastSnap, {
+      hasAutoLogin,
+      savedUser,
+      savedPass,
+    });
+    if (restored) return;
+  }
+
+  // Default: auto-login cleanly into Favorites
+  if (hasAutoLogin) {
     handleLogin(savedUser, savedPass, { silent: true });
   }
 }
