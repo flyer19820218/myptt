@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=23';
+import { VT100Terminal } from './vt100.js?v=24';
 import {
   ScreenType,
   detectScreen,
@@ -12,7 +12,7 @@ import {
   parseMailList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=23';
+} from './ptt-parser.js?v=24';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';

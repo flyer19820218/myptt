@@ -2,10 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=23';
-import { WebPttClient } from './web-ptt-client.js?v=23';
-import { filenameToAid } from './ptt-parser.js?v=23';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=23';
+import { PttClient } from './ptt-client.js?v=24';
+import { WebPttClient } from './web-ptt-client.js?v=24';
+import { filenameToAid } from './ptt-parser.js?v=24';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=24';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -503,20 +503,6 @@ function updateTopbar() {
   if (state.currentView === 'menu') {
     els.topbarTitle.textContent = '主選單';
     els.topbarSub.textContent = currentUserLabel();
-    return;
-  }
-  if (state.currentView === 'mailReader') {
-    setLoading(true);
-    try {
-      await client.leaveMail();
-    } catch {}
-    setLoading(false);
-    showView('mail', { restoreScroll: true });
-    renderMailList();
-    return;
-  }
-  if (state.currentView === 'mail') {
-    openMainMenu();
     return;
   }
   if (state.currentView === 'articles') {
@@ -1764,17 +1750,6 @@ async function handleBack() {
     showView(state.prevViewBeforeTerm || (isSessionActive() ? 'menu' : 'login'), {
       restoreScroll: true,
     });
-    return;
-  }
-  if (state.currentView === 'mail') {
-    els.topbarTitle.textContent = '站內信箱';
-    els.topbarSub.textContent = `${currentUserLabel()} · 已載入 ${state.mails.length} 封`;
-    return;
-  }
-  if (state.currentView === 'mailReader') {
-    els.topbarTitle.textContent = '讀取站內信';
-    els.topbarSub.textContent =
-      state.currentMailMeta?.title || state.currentMailData?.title || '';
     return;
   }
   if (state.currentView === 'reader') {
