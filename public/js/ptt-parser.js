@@ -305,14 +305,14 @@ export function parseBoardList(term) {
       const afterMarker = tail.slice(markerIdx + 1).trim();
 
       // Match popularity glued or spaced before moderator column (or right at end of line):
-      // "爆!ra", "爆!", "HOTGre", "HOT", "靜 k", "靜", "...48 g", "82 sinoh", "15"
+      // "爆!ra", "爆!", "HOThaseb/...", "HOTGreenCham...", "靜 k", "...48 g", "22 dennis/..."
       let matched = null;
-      if ((matched = afterMarker.match(/(爆)!?(?:[^\s]*|\s+.*)?$/))) {
+      if ((matched = afterMarker.match(/(爆)!?(?:.*)?$/))) {
         popularity = '爆';
         popNum = 0;
         boomColor = detectBoomColor();
         title = afterMarker.slice(0, matched.index).trim();
-      } else if ((matched = afterMarker.match(/(HOT)(?:[A-Za-z0-9_/.\-\s]*)$/))) {
+      } else if ((matched = afterMarker.match(/\s(HOT)(?:.*)?$/))) {
         popularity = 'HOT';
         popNum = 0;
         title = afterMarker.slice(0, matched.index).trim();
@@ -320,7 +320,7 @@ export function parseBoardList(term) {
         popularity = '靜';
         popNum = 0;
         title = afterMarker.slice(0, matched.index).trim();
-      } else if ((matched = afterMarker.match(/(\d{1,5})(?:\s+[A-Za-z0-9_/.\-]+)?\s*$/))) {
+      } else if ((matched = afterMarker.match(/(?:^|\s|\.\.\.)(\d{1,5})(?:\s+.*)?$/))) {
         popularity = matched[1];
         popNum = parseInt(matched[1], 10) || 0;
         title = afterMarker.slice(0, matched.index).trim();
