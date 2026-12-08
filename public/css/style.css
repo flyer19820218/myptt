@@ -259,13 +259,13 @@ body {
   overflow-x: clip;
 }
 
-/* Slim Non-Overlapping Reader Footer (ONLY 3 compact buttons: 置底 / 轉發 / 重新整理) */
+/* Slim Non-Overlapping Reader Footer (上頁 / 下頁 / 置底 / 轉發 / 重整) */
 .reader-bottom-bar {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  padding: 5px 10px calc(5px + var(--safe-bottom));
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+  padding: 5px 8px calc(5px + var(--safe-bottom));
   background: var(--bg-elev);
   border-top: 1px solid var(--border);
   z-index: 30;
@@ -275,14 +275,17 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 32px;
+  gap: 3px;
+  height: 33px;
+  padding: 0 2px;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-card);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }

@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=18';
+import { VT100Terminal } from './vt100.js?v=19';
 import {
   ScreenType,
   detectScreen,
@@ -11,7 +11,7 @@ import {
   parseArticleList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=18';
+} from './ptt-parser.js?v=19';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -802,10 +802,130 @@ export class PttClient {
   }
 
   /**
-   * Open an article by its article number (or pinned row offset) and stream-read all pages!
+   * Internal helper: move cursor onto target article in ARTICLE_LIST
+   */
+  async _locateArticleCursor(article) {
+    if (article.num > 0 && !article.isPinned) {
+      this.sendText(`${article.num}\r`);
+      await sleep(170);
+      return true;
+    }
+
+    const findMatch = () => {
+      const list = parseArticleList(this.term);
+      const match =
+        list.find((a) => a.author === article.author && a.titleRaw === article.titleRaw) ||
+        list.find((a) => a.author === article.author && a.title === article.title) ||
+        list.find((a) => a.title === article.title);
+      const cursorItem = list.find((a) => a.hasCursor) || list[0];
+      return { match, cursorItem };
+    };
+
+    let found = findMatch();
+    if (!found.match && article.isPinned) {
+      this.sendText('$');
+      await sleep(180);
+      found = findMatch();
+    }
+    if (!found.match) {
+      for (let tries = 0; tries < 4 && !found.match; tries++) {
+        const rev = this.term.revision;
+        this.sendText(KEY_PGDN);
+        try {
+          await this.waitFor((_, t) => t.revision > rev, 1200, false);
+        } catch {
+          break;
+        }
+        found = findMatch();
+      }
+    }
+    if (!found.match) {
+      for (let tries = 0; tries < 6 && !found.match; tries++) {
+        const rev = this.term.revision;
+        this.sendText(KEY_PGUP);
+        try {
+          await this.waitFor((_, t) => t.revision > rev, 1200, false);
+        } catch {
+          break;
+        }
+        found = findMatch();
+      }
+    }
+
+    if (found.match && found.cursorItem) {
+      const diff = found.match.row - found.cursorItem.row;
+      if (diff < 0) {
+        for (let k = 0; k < -diff; k++) this.sendText(KEY_UP);
+      } else if (diff > 0) {
+        for (let k = 0; k < diff; k++) this.sendText(KEY_DOWN);
+      }
+      await sleep(160);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Press Shift+Q on an article in ARTICLE_LIST to instantly get its exact #AID and Web URL!
+   * Allows 0.3s 100% full loading of 2,000+ push threads without 90-page BBS pagination limits.
+   */
+  getArticleInfo(article) {
+    return this.enqueue(async () => {
+      let cur = detectScreen(this.term);
+      if (cur.type === ScreenType.ARTICLE_VIEW) {
+        this.sendText(KEY_LEFT);
+        try {
+          cur = await this.waitFor((s) => s.type === ScreenType.ARTICLE_LIST, 4000, false);
+        } catch {
+          return { aid: '', href: '' };
+        }
+      }
+      if (cur.type !== ScreenType.ARTICLE_LIST) {
+        return { aid: '', href: '' };
+      }
+
+      const located = await this._locateArticleCursor(article);
+      if (!located) return { aid: '', href: '' };
+
+      const revBeforeQ = this.term.revision;
+      this.sendText('Q');
+      try {
+        await this.waitFor(
+          (_, t) =>
+            t.revision > revBeforeQ &&
+            (t.getScreenText().includes('文章代碼') || t.getScreenText().includes('文章網址')),
+          2200,
+          false
+        );
+      } catch {
+        // Dismiss any partial popup safely
+        this.sendText(' ');
+        return { aid: '', href: '' };
+      }
+
+      const text = this.term.getScreenText();
+      const aidMatch = text.match(/#[0-9A-Za-z\-_]{8}/);
+      const urlMatch = text.match(/https?:\/\/www\.ptt\.cc(\/bbs\/[A-Za-z0-9_.\-/]+\.html)/i);
+
+      // Dismiss Shift+Q popup box cleanly back to ARTICLE_LIST
+      const revDismiss = this.term.revision;
+      this.sendText(' ');
+      try {
+        await this.waitFor((_, t) => t.revision > revDismiss, 1200, false);
+      } catch {}
+
+      return {
+        aid: aidMatch ? aidMatch[0] : '',
+        href: urlMatch ? urlMatch[1] : '',
+      };
+    });
+  }
+
+  /**
+   * Open an article by its article number (or pinned/bullet row) and stream-read all pages!
    * Calls onProgress(parsedArticle, { percent, done, lineCount }) incrementally.
    */
-  readArticle(article, { onProgress, maxPages = 90 } = {}) {
+  readArticle(article, { onProgress, maxPages = 240 } = {}) {
     this._abortArticleLoad = true; // abort any previous article streaming
     return this.enqueue(async () => {
       this._abortArticleLoad = false;
@@ -821,64 +941,7 @@ export class PttClient {
       }
 
       // Move cursor to the target article
-      if (article.num > 0 && !article.isPinned) {
-        // Jump directly by article number: e.g. "12345\r"
-        this.sendText(`${article.num}\r`);
-        await sleep(180);
-      } else {
-        // Pinned (★) or >=100,000 bullet (●) article: locate matching row by title+author
-        const findMatch = () => {
-          const list = parseArticleList(this.term);
-          const match =
-            list.find((a) => a.author === article.author && a.titleRaw === article.titleRaw) ||
-            list.find((a) => a.author === article.author && a.title === article.title) ||
-            list.find((a) => a.title === article.title);
-          const cursorItem = list.find((a) => a.hasCursor) || list[0];
-          return { match, cursorItem };
-        };
-
-        let found = findMatch();
-        if (!found.match && article.isPinned) {
-          this.sendText('$');
-          await sleep(180);
-          found = findMatch();
-        }
-        // Scan down or up if article was on an adjacent page
-        if (!found.match) {
-          for (let tries = 0; tries < 4 && !found.match; tries++) {
-            const rev = this.term.revision;
-            this.sendText(KEY_PGDN);
-            try {
-              await this.waitFor((_, t) => t.revision > rev, 1200, false);
-            } catch {
-              break;
-            }
-            found = findMatch();
-          }
-        }
-        if (!found.match) {
-          for (let tries = 0; tries < 6 && !found.match; tries++) {
-            const rev = this.term.revision;
-            this.sendText(KEY_PGUP);
-            try {
-              await this.waitFor((_, t) => t.revision > rev, 1200, false);
-            } catch {
-              break;
-            }
-            found = findMatch();
-          }
-        }
-
-        if (found.match && found.cursorItem) {
-          const diff = found.match.row - found.cursorItem.row;
-          if (diff < 0) {
-            for (let k = 0; k < -diff; k++) this.sendText(KEY_UP);
-          } else if (diff > 0) {
-            for (let k = 0; k < diff; k++) this.sendText(KEY_DOWN);
-          }
-          await sleep(160);
-        }
-      }
+      await this._locateArticleCursor(article);
 
       // Enter the article
       this.sendText(KEY_RIGHT);

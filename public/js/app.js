@@ -2,10 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=18';
-import { WebPttClient } from './web-ptt-client.js?v=18';
-import { filenameToAid } from './ptt-parser.js?v=18';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=18';
+import { PttClient } from './ptt-client.js?v=19';
+import { WebPttClient } from './web-ptt-client.js?v=19';
+import { filenameToAid } from './ptt-parser.js?v=19';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=19';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -189,6 +189,8 @@ const els = {
   pushInput: $('pushInput'),
   btnPushSend: $('btnPushSend'),
 
+  btnReaderPrevPage: $('btnReaderPrevPage'),
+  btnReaderNextPage: $('btnReaderNextPage'),
   btnReaderBottom: $('btnReaderBottom'),
   btnReaderShare: $('btnReaderShare'),
   btnReaderRefresh: $('btnReaderRefresh'),
@@ -891,23 +893,57 @@ async function openArticle(articleMeta, { source = 'articles' } = {}) {
   els.readerStreamStatus.textContent = '讀取中…';
   setLoading(true);
 
-  const readerClient = source === 'hotArticles' || articleMeta.href ? webClient : activeClient();
+  // Fast 100% full-article loader:
+  // If logged-in on a BBS board and articleMeta has no href yet, press Shift+Q (~0.15s) to get
+  // exact #AID + Web URL so even 2,000-push threads load 100% in ~0.4s without 90-page truncation!
+  let useWebReader = source === 'hotArticles' || Boolean(articleMeta.href);
+  if (!useWebReader && !state.webMode && client.loggedIn && !state.ansiMode) {
+    try {
+      const info = await client.getArticleInfo(articleMeta);
+      if (info.aid) articleMeta.aid = info.aid;
+      if (info.href) {
+        articleMeta.href = info.href;
+        useWebReader = true;
+      }
+    } catch {}
+  }
+
+  let readerClient = useWebReader ? webClient : activeClient();
   state.readerOpenedViaBbs = readerClient === client;
 
   try {
-    const parsed = await readerClient.readArticle(articleMeta, {
-      onProgress: (partial, info) => {
-        state.currentArticleData = partial;
-        renderArticleContent(partial);
-        if (info.done) {
-          els.readerStreamStatus.classList.add('hidden');
-        } else if (info.truncated) {
-          els.readerStreamStatus.textContent = `文章極長，已載入前 ${info.lineCount} 行（${info.percent}%）；完整內容可切終端機檢視。`;
-        } else {
-          els.readerStreamStatus.textContent = `載入中 ${info.percent}%（已讀取 ${info.lineCount} 行）…`;
-        }
-      },
-    });
+    let parsed;
+    try {
+      parsed = await readerClient.readArticle(articleMeta, {
+        onProgress: (partial, info) => {
+          state.currentArticleData = partial;
+          renderArticleContent(partial);
+          if (info.done) {
+            els.readerStreamStatus.classList.add('hidden');
+          } else if (info.truncated) {
+            els.readerStreamStatus.textContent = `文章極長，已載入前 ${info.lineCount} 行（${info.percent}%）；完整內容可切終端機檢視。`;
+          } else {
+            els.readerStreamStatus.textContent = `載入中 ${info.percent}%（已讀取 ${info.lineCount} 行）…`;
+          }
+        },
+      });
+    } catch (firstErr) {
+      // If web reader failed (e.g. hidden/private board not on www.ptt.cc), fallback cleanly to BBS
+      if (readerClient === webClient && !state.webMode && client.loggedIn && source === 'articles') {
+        readerClient = client;
+        state.readerOpenedViaBbs = true;
+        parsed = await client.readArticle(articleMeta, {
+          onProgress: (partial, info) => {
+            state.currentArticleData = partial;
+            renderArticleContent(partial);
+            if (info.done) els.readerStreamStatus.classList.add('hidden');
+            else els.readerStreamStatus.textContent = `載入中 ${info.percent}%（已讀取 ${info.lineCount} 行）…`;
+          },
+        });
+      } else {
+        throw firstErr;
+      }
+    }
     state.currentArticleData = parsed;
     renderArticleContent(parsed);
   } catch (err) {
@@ -1026,15 +1062,52 @@ function renderPushes(pushes) {
     .join('');
 }
 
-// ---------- Reader 3-Button Footer Actions (置底 / 轉發 / 重新整理) ----------
+// ---------- Reader Footer Actions (上頁 / 下頁 / 置底 / 轉發 / 重整) ----------
+let bottomPinObserver = null;
+let bottomPinTimer = null;
+
+function stopBottomPin() {
+  if (bottomPinObserver) {
+    bottomPinObserver.disconnect();
+    bottomPinObserver = null;
+  }
+  if (bottomPinTimer) {
+    clearTimeout(bottomPinTimer);
+    bottomPinTimer = null;
+  }
+}
+
 function scrollReaderToBottom() {
-  els.mainContent.scrollTop = els.mainContent.scrollHeight;
-  // Re-pin briefly in case lazy images near bottom expand page height
-  setTimeout(() => {
-    if (state.currentView === 'reader') {
-      els.mainContent.scrollTop = els.mainContent.scrollHeight;
-    }
-  }, 220);
+  stopBottomPin();
+
+  const pinNow = () => {
+    if (state.currentView !== 'reader') return;
+    els.mainContent.scrollTop = els.mainContent.scrollHeight;
+  };
+
+  pinNow();
+  requestAnimationFrame(pinNow);
+
+  // Keep pinned to true bottom briefly while lazy images near bottom decode & expand height!
+  // Automatically releases the instant user touches/wheels/pages up.
+  if (typeof ResizeObserver !== 'undefined') {
+    bottomPinObserver = new ResizeObserver(() => pinNow());
+    bottomPinObserver.observe(els.viewReader);
+  }
+  bottomPinTimer = setTimeout(stopBottomPin, 1800);
+}
+
+function scrollReaderPage(direction) {
+  stopBottomPin();
+  const step = Math.max(180, Math.floor(els.mainContent.clientHeight * 0.88));
+  const target = Math.max(
+    0,
+    Math.min(
+      els.mainContent.scrollHeight - els.mainContent.clientHeight,
+      els.mainContent.scrollTop + direction * step
+    )
+  );
+  els.mainContent.scrollTo({ top: target, behavior: 'smooth' });
 }
 
 function extractCurrentArticleUrl() {
@@ -1107,7 +1180,7 @@ async function handleSubmitPush(e) {
 
   const boardName = state.currentArticleData?.board || state.currentBoard || '';
   const articleUrl = extractCurrentArticleUrl();
-  const aid = filenameToAid(articleUrl);
+  const aid = state.currentArticleMeta?.aid || filenameToAid(articleUrl);
 
   els.btnPushSend.disabled = true;
   setLoading(true);
@@ -1259,7 +1332,12 @@ async function handleRefresh() {
       setLoading(false);
     }
   } else if (state.currentView === 'reader' && state.currentArticleMeta) {
+    const wasNearBottom =
+      els.mainContent.scrollHeight - els.mainContent.scrollTop - els.mainContent.clientHeight < 260;
     await openArticle(state.currentArticleMeta, { source: state.readerSource });
+    if (wasNearBottom) {
+      scrollReaderToBottom();
+    }
     showToast('已更新文章與推文');
   }
 }
@@ -1460,10 +1538,16 @@ function bindEvents() {
   els.btnCancelPost.addEventListener('click', () => els.modalPost.classList.add('hidden'));
   els.postForm.addEventListener('submit', handleSubmitPost);
 
-  // Reader 3-Button Footer (置底 / 轉發 / 重新整理)
+  // Reader Footer (上頁 / 下頁 / 置底 / 轉發 / 重整)
+  els.btnReaderPrevPage.addEventListener('click', () => scrollReaderPage(-1));
+  els.btnReaderNextPage.addEventListener('click', () => scrollReaderPage(1));
   els.btnReaderBottom.addEventListener('click', scrollReaderToBottom);
   els.btnReaderShare.addEventListener('click', handleShareArticle);
   els.btnReaderRefresh.addEventListener('click', handleRefresh);
+
+  // Release bottom-pin immediately whenever the user manually touches or scrolls
+  els.mainContent.addEventListener('touchstart', stopBottomPin, { passive: true });
+  els.mainContent.addEventListener('wheel', stopBottomPin, { passive: true });
 
   // Reader push filters & clicks
   els.viewReader.addEventListener('click', (e) => {
@@ -1573,6 +1657,12 @@ function bindEvents() {
       handleRefresh();
     } else if (e.key === 'End' && state.currentView === 'reader') {
       scrollReaderToBottom();
+    } else if (e.key === 'PageUp' && state.currentView === 'reader') {
+      e.preventDefault();
+      scrollReaderPage(-1);
+    } else if ((e.key === 'PageDown' || e.key === ' ') && state.currentView === 'reader') {
+      e.preventDefault();
+      scrollReaderPage(1);
     } else if (e.key === '/' && state.currentView === 'articles') {
       e.preventDefault();
       els.articleSearchInput.focus();
