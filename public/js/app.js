@@ -2,10 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=21';
-import { WebPttClient } from './web-ptt-client.js?v=21';
-import { filenameToAid } from './ptt-parser.js?v=21';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=21';
+import { PttClient } from './ptt-client.js?v=23';
+import { WebPttClient } from './web-ptt-client.js?v=23';
+import { filenameToAid } from './ptt-parser.js?v=23';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=23';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -168,12 +168,16 @@ const settings = loadSettings();
 
 const state = {
   webMode: false, // true = 免帳號網頁唯讀模式, false = 完整 WebSocket 登入模式
-  currentView: 'login', // login | boards | hotArticles | menu | articles | reader | terminal
+  currentView: 'login', // login | boards | hotArticles | menu | articles | reader | mail | mailReader | terminal
   prevViewBeforeTerm: 'login',
   activeTopTab: 'favorites', // favorites | hotArticles | menu
   boardListMode: 'favorites', // favorites | hot
   boards: [],
   hotArticles: [],
+  mails: [],
+  mailHeader: '',
+  currentMailMeta: null,
+  currentMailData: null,
   currentBoard: '',
   boardViaWeb: false,
   articles: [],
@@ -214,6 +218,8 @@ const els = {
   viewMenu: $('viewMenu'),
   viewArticles: $('viewArticles'),
   viewReader: $('viewReader'),
+  viewMail: $('viewMail'),
+  viewMailReader: $('viewMailReader'),
   viewTerminal: $('viewTerminal'),
 
   loginForm: $('loginForm'),
@@ -234,6 +240,8 @@ const els = {
   btnReloadHotArticles: $('btnReloadHotArticles'),
   hotArticleListContainer: $('hotArticleListContainer'),
 
+  btnMenuMail: $('btnMenuMail'),
+  btnMenuComposeMail: $('btnMenuComposeMail'),
   btnMenuHotBoards: $('btnMenuHotBoards'),
   btnMenuFavorites: $('btnMenuFavorites'),
   btnMenuHotArticles: $('btnMenuHotArticles'),
@@ -274,6 +282,27 @@ const els = {
   btnReaderBottom: $('btnReaderBottom'),
   btnReaderShare: $('btnReaderShare'),
   btnReaderRefresh: $('btnReaderRefresh'),
+
+  mailFilterInput: $('mailFilterInput'),
+  btnComposeMail: $('btnComposeMail'),
+  mailListContainer: $('mailListContainer'),
+  btnLoadOlderMails: $('btnLoadOlderMails'),
+
+  mailReaderHeader: $('mailReaderHeader'),
+  mailReaderStreamStatus: $('mailReaderStreamStatus'),
+  mailReaderBody: $('mailReaderBody'),
+  mailReaderMeta: $('mailReaderMeta'),
+
+  modalMail: $('modalMail'),
+  mailModalTitle: $('mailModalTitle'),
+  btnCloseMailModal: $('btnCloseMailModal'),
+  btnCancelMail: $('btnCancelMail'),
+  mailForm: $('mailForm'),
+  mailToInput: $('mailToInput'),
+  mailTitleInput: $('mailTitleInput'),
+  mailBodyInput: $('mailBodyInput'),
+  chkMailSaveCopy: $('chkMailSaveCopy'),
+  btnSubmitMail: $('btnSubmitMail'),
 
   modalKick: $('modalKick'),
   btnKickYes: $('btnKickYes'),
@@ -375,6 +404,8 @@ function canGoBack() {
   return (
     state.currentView === 'articles' ||
     state.currentView === 'reader' ||
+    state.currentView === 'mail' ||
+    state.currentView === 'mailReader' ||
     state.currentView === 'terminal' ||
     (state.currentView === 'boards' && state.boardListMode === 'hot')
   );
@@ -396,6 +427,8 @@ function showView(viewName, { restoreScroll = false } = {}) {
     menu: els.viewMenu,
     articles: els.viewArticles,
     reader: els.viewReader,
+    mail: els.viewMail,
+    mailReader: els.viewMailReader,
     terminal: els.viewTerminal,
   };
 
@@ -406,18 +439,21 @@ function showView(viewName, { restoreScroll = false } = {}) {
   terminalView.setVisible(viewName === 'terminal');
   els.btnTerminalToggle.classList.toggle('active', viewName === 'terminal');
 
-  // Show slim Top 3-Tab bar whenever logged in / guest active (and not in terminal)
+  // Show slim Top 3-Tab bar whenever logged in / guest active (and not in login)
   const showTopNav = isSessionActive() && viewName !== 'login';
   els.topNav.classList.toggle('hidden', !showTopNav);
 
-  // Show slim 3-button Reader Footer ONLY in reader (never overlaps text!)
+  // Show slim Reader Footer ONLY in reader (never overlaps text!)
   els.readerBottomBar.classList.toggle('hidden', viewName !== 'reader');
 
   // Topbar buttons
   els.btnBack.classList.toggle('hidden', !canGoBack());
 
   const showRefresh =
-    viewName === 'boards' || viewName === 'articles' || viewName === 'hotArticles';
+    viewName === 'boards' ||
+    viewName === 'articles' ||
+    viewName === 'hotArticles' ||
+    viewName === 'mail';
   els.btnRefresh.classList.toggle('hidden', !showRefresh);
 
   els.btnToggleAnsi.classList.toggle('hidden', viewName !== 'reader');
@@ -469,11 +505,36 @@ function updateTopbar() {
     els.topbarSub.textContent = currentUserLabel();
     return;
   }
+  if (state.currentView === 'mailReader') {
+    setLoading(true);
+    try {
+      await client.leaveMail();
+    } catch {}
+    setLoading(false);
+    showView('mail', { restoreScroll: true });
+    renderMailList();
+    return;
+  }
+  if (state.currentView === 'mail') {
+    openMainMenu();
+    return;
+  }
   if (state.currentView === 'articles') {
     els.topbarTitle.textContent = state.currentBoard || '看板';
     els.topbarSub.textContent = state.inBoardSearch
       ? `搜尋結果 · ${state.articles.length} 篇`
       : `最新文章 · 已載入 ${state.articles.length} 篇`;
+    return;
+  }
+  if (state.currentView === 'mail') {
+    els.topbarTitle.textContent = '站內信箱';
+    els.topbarSub.textContent = `${currentUserLabel()} · 已載入 ${state.mails.length} 封`;
+    return;
+  }
+  if (state.currentView === 'mailReader') {
+    els.topbarTitle.textContent = '讀取站內信';
+    els.topbarSub.textContent =
+      state.currentMailMeta?.title || state.currentMailData?.title || '';
     return;
   }
   if (state.currentView === 'reader') {
@@ -1144,6 +1205,9 @@ function renderArticleContent(data) {
   const author = data.author || state.currentArticleMeta?.author || '';
   const time = data.time || state.currentArticleMeta?.date || '';
 
+  const authorId = data.authorId || (author || '').split(/[\s(]/)[0] || '';
+  const showMailAuthor = !state.webMode && authorId && authorId !== '-';
+
   els.readerHeader.innerHTML = `
     <div class="reader-board-tag">${escapeHtml(board)}</div>
     <h1 class="reader-title">${escapeHtml(title)}</h1>
@@ -1151,6 +1215,11 @@ function renderArticleContent(data) {
       <span>作者：<strong>${escapeHtml(author)}</strong></span>
       <span>時間：${escapeHtml(time)}</span>
     </div>
+    ${
+      showMailAuthor
+        ? `<div class="reader-head-actions"><button type="button" class="btn-mini-action" data-mail-author="${escapeHtml(authorId)}" data-mail-subject="${escapeHtml(title)}">✉ 寄信給作者</button></div>`
+        : ''
+    }
   `;
 
   els.readerBody.classList.toggle('ansi-mode', state.ansiMode);
@@ -1377,6 +1446,255 @@ async function handleSubmitPush(e) {
   }
 }
 
+// ---------- Mail Inbox / Reader / Compose (站內信箱) ----------
+async function openMailInbox() {
+  if (state.webMode) {
+    showToast('免帳號模式無法使用站內信，請先登入 PTT 帳號', 3200);
+    return;
+  }
+  setActiveTopTab('menu');
+  els.mailFilterInput.value = '';
+  showView('mail');
+  els.mailListContainer.innerHTML = '<div class="empty-state">正在開啟站內信箱…</div>';
+  setLoading(true);
+
+  try {
+    if (!client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) {
+        showToast('連線已中斷，請重新登入');
+        showView('login');
+        return;
+      }
+    }
+    const res = await client.getMailList();
+    state.mails = res.mails || [];
+    state.mailHeader = res.header || '';
+    renderMailList();
+    updateTopbar();
+  } catch (err) {
+    els.mailListContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    showToast(err.message, 3500);
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderMailList() {
+  const q = els.mailFilterInput.value.trim().toLowerCase();
+  const list = state.mails.filter((m) => {
+    if (!q) return true;
+    return (
+      (m.titleRaw || '').toLowerCase().includes(q) ||
+      (m.sender || '').toLowerCase().includes(q)
+    );
+  });
+
+  if (list.length === 0) {
+    els.mailListContainer.innerHTML =
+      '<div class="empty-state">信箱裡沒有符合的信件（可點右上「✎寫信」寄出站內信）</div>';
+    return;
+  }
+
+  els.mailListContainer.innerHTML = list
+    .map((m) => {
+      const origIdx = state.mails.indexOf(m);
+      return `
+        <div class="article-item ${m.unread ? 'mail-item-unread' : ''}" data-mail-idx="${origIdx}">
+          <div class="push-badge ${m.unread ? 'level-warm' : ''}">${m.unread ? '新' : '✉'}</div>
+          <div class="article-main">
+            <div class="article-title">
+              ${m.prefix ? `<span class="article-prefix">${escapeHtml(m.prefix)}</span>` : ''}${escapeHtml(m.title)}
+            </div>
+            <div class="article-meta">
+              <span>${escapeHtml(m.sender)}</span>
+              <span>${escapeHtml(m.date)}</span>
+              <span class="mono">#${m.num}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function loadOlderMails() {
+  if (state.loading) return;
+  setLoading(true);
+  els.btnLoadOlderMails.disabled = true;
+  els.btnLoadOlderMails.textContent = '載入中…';
+
+  try {
+    const res = await client.loadOlderMails();
+    const existing = new Set(state.mails.map((m) => m.num));
+    const added = (res.mails || []).filter((m) => !existing.has(m.num));
+    if (added.length === 0) {
+      showToast('已經是最早的信件了');
+    } else {
+      state.mails = [...state.mails, ...added];
+      renderMailList();
+      updateTopbar();
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    setLoading(false);
+    els.btnLoadOlderMails.disabled = false;
+    els.btnLoadOlderMails.textContent = '載入更早信件';
+  }
+}
+
+async function openMail(mailMeta) {
+  if (!mailMeta) return;
+  state.currentMailMeta = mailMeta;
+  state.currentMailData = null;
+  mailMeta.unread = false;
+
+  showView('mailReader');
+  els.mailReaderHeader.innerHTML = `
+    <div class="reader-board-tag">站內信 #${mailMeta.num}</div>
+    <h1 class="reader-title">${escapeHtml(mailMeta.titleRaw || mailMeta.title)}</h1>
+    <div class="reader-info-grid">
+      <span>寄件人：<strong>${escapeHtml(mailMeta.sender)}</strong></span>
+      <span>日期：${escapeHtml(mailMeta.date)}</span>
+    </div>
+  `;
+  els.mailReaderBody.innerHTML = '<div class="empty-state">正在讀取信件內容…</div>';
+  els.mailReaderMeta.innerHTML = '';
+  els.mailReaderStreamStatus.classList.remove('hidden');
+  els.mailReaderStreamStatus.textContent = '讀取中…';
+  setLoading(true);
+
+  try {
+    if (!client.loggedIn) {
+      await ensureBbsConnected();
+    }
+    const parsed = await client.readMail(mailMeta, {
+      onProgress: (partial, info) => {
+        state.currentMailData = partial;
+        renderMailContent(partial);
+        if (info.done) els.mailReaderStreamStatus.classList.add('hidden');
+        else els.mailReaderStreamStatus.textContent = `載入中 ${info.percent}%…`;
+      },
+    });
+    state.currentMailData = parsed;
+    els.mailReaderStreamStatus.classList.add('hidden');
+    renderMailContent(parsed);
+  } catch (err) {
+    els.mailReaderStreamStatus.classList.add('hidden');
+    els.mailReaderBody.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    showToast(err.message, 3400);
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderMailContent(data) {
+  if (!data) return;
+  const meta = state.currentMailMeta;
+  const title = data.title || meta?.title || '';
+  const sender = data.author || meta?.sender || '';
+  const senderId = data.authorId || (sender || '').split(/[\s(]/)[0] || meta?.sender || '';
+  const time = data.time || meta?.date || '';
+
+  els.mailReaderHeader.innerHTML = `
+    <div class="reader-board-tag">站內信 #${meta?.num || ''}</div>
+    <h1 class="reader-title">${escapeHtml(title)}</h1>
+    <div class="reader-info-grid">
+      <span>寄件人：<strong>${escapeHtml(sender)}</strong></span>
+      <span>時間：${escapeHtml(time)}</span>
+    </div>
+    <div class="reader-head-actions">
+      <button type="button" class="btn-mini-action" id="btnReplyCurrentMail" data-reply-to="${escapeHtml(senderId)}" data-reply-title="${escapeHtml(title)}">↩ 回信</button>
+      <button type="button" class="btn-mini-action btn-mini-danger" id="btnDeleteCurrentMail">🗑 刪除信件</button>
+    </div>
+  `;
+
+  els.mailReaderBody.innerHTML = data.bodyLines
+    .map((line) => {
+      const isQuote = line.text.startsWith('※ 引述') || line.text.startsWith(':');
+      const htmlLine = `<div class="body-line ${isQuote ? 'quote-line' : ''}">${linkifyText(line.text)}</div>`;
+      return htmlLine + renderMediaBlock(line.media);
+    })
+    .join('');
+
+  els.mailReaderMeta.innerHTML = data.metaLines
+    .map((m) => `<div>${linkifyText(m)}</div>`)
+    .join('');
+}
+
+function openComposeMail({ to = '', title = '', body = '' } = {}) {
+  if (state.webMode) {
+    showToast('免帳號模式無法寄站內信，請先登入 PTT 帳號', 3200);
+    return;
+  }
+  const replyTitle =
+    title && !/^Re:/i.test(title.trim()) ? `Re: ${title.trim()}` : title.trim();
+  els.mailModalTitle.textContent = to ? `寫信給 ${to}` : '撰寫站內信';
+  els.mailToInput.value = to;
+  els.mailTitleInput.value = to && title ? replyTitle : title;
+  els.mailBodyInput.value = body;
+  els.chkMailSaveCopy.checked = true;
+  els.modalMail.classList.remove('hidden');
+  setTimeout(() => {
+    if (!to) els.mailToInput.focus();
+    else if (!els.mailTitleInput.value) els.mailTitleInput.focus();
+    else els.mailBodyInput.focus();
+  }, 60);
+}
+
+async function handleSubmitMail(e) {
+  e.preventDefault();
+  const to = els.mailToInput.value.trim();
+  const title = els.mailTitleInput.value.trim();
+  const body = els.mailBodyInput.value;
+  const saveCopy = els.chkMailSaveCopy.checked;
+  if (!to || !title) return;
+
+  els.btnSubmitMail.disabled = true;
+  els.btnSubmitMail.textContent = '寄送中…';
+  setLoading(true);
+
+  try {
+    if (!client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) throw new Error('連線已中斷，請重新登入後再寄信');
+    }
+    await client.sendMail({ to, title, body, saveCopy });
+    els.modalMail.classList.add('hidden');
+    showToast(`站內信已成功寄給 ${to}！`, 3200);
+    if (state.currentView === 'mail') {
+      await openMailInbox();
+    }
+  } catch (err) {
+    showToast(err.message || '寄信失敗，請點右上角 >_ 查看終端機', 4000);
+  } finally {
+    els.btnSubmitMail.disabled = false;
+    els.btnSubmitMail.textContent = '寄出站內信';
+    setLoading(false);
+  }
+}
+
+async function handleDeleteCurrentMail() {
+  const meta = state.currentMailMeta;
+  if (!meta) return;
+  if (!confirm(`確定要刪除這封信嗎？\n「${meta.title || meta.titleRaw}」`)) return;
+
+  setLoading(true);
+  try {
+    const res = await client.deleteMail(meta.num);
+    state.mails = res.mails || state.mails.filter((m) => m.num !== meta.num);
+    showToast('已刪除信件');
+    showView('mail', { restoreScroll: true });
+    renderMailList();
+    updateTopbar();
+  } catch (err) {
+    showToast(err.message || '刪除信件失敗');
+  } finally {
+    setLoading(false);
+  }
+}
+
 // ---------- New Post Modal ----------
 async function openPostModal() {
   if (state.webMode) {
@@ -1448,6 +1766,17 @@ async function handleBack() {
     });
     return;
   }
+  if (state.currentView === 'mail') {
+    els.topbarTitle.textContent = '站內信箱';
+    els.topbarSub.textContent = `${currentUserLabel()} · 已載入 ${state.mails.length} 封`;
+    return;
+  }
+  if (state.currentView === 'mailReader') {
+    els.topbarTitle.textContent = '讀取站內信';
+    els.topbarSub.textContent =
+      state.currentMailMeta?.title || state.currentMailData?.title || '';
+    return;
+  }
   if (state.currentView === 'reader') {
     if (!state.webMode && state.readerSource === 'articles') {
       setLoading(true);
@@ -1469,6 +1798,20 @@ async function handleBack() {
         showView('articles', { restoreScroll: true });
       }
     }
+    return;
+  }
+  if (state.currentView === 'mailReader') {
+    setLoading(true);
+    try {
+      await client.leaveMail();
+    } catch {}
+    setLoading(false);
+    showView('mail', { restoreScroll: true });
+    renderMailList();
+    return;
+  }
+  if (state.currentView === 'mail') {
+    openMainMenu();
     return;
   }
   if (state.currentView === 'articles') {
@@ -1514,6 +1857,9 @@ async function handleRefresh() {
     } finally {
       setLoading(false);
     }
+  } else if (state.currentView === 'mail') {
+    await openMailInbox();
+    showToast('已更新信箱');
   } else if (state.currentView === 'reader' && state.currentArticleMeta) {
     const wasNearBottom =
       els.mainContent.scrollHeight - els.mainContent.scrollTop - els.mainContent.clientHeight < 260;
@@ -1667,6 +2013,8 @@ function bindEvents() {
   });
 
   // Main Menu actions
+  els.btnMenuMail.addEventListener('click', openMailInbox);
+  els.btnMenuComposeMail.addEventListener('click', () => openComposeMail());
   els.btnMenuHotBoards.addEventListener('click', openHotBoards);
   els.btnMenuFavorites.addEventListener('click', openFavorites);
   els.btnMenuHotArticles.addEventListener('click', () => openHotArticles());
@@ -1746,6 +2094,42 @@ function bindEvents() {
     }
   });
 
+  // Mail Inbox & Reader & Compose modal events
+  els.mailFilterInput.addEventListener('input', renderMailList);
+  els.btnComposeMail.addEventListener('click', () => openComposeMail());
+  els.btnLoadOlderMails.addEventListener('click', loadOlderMails);
+  els.mailListContainer.addEventListener('click', (e) => {
+    const item = e.target.closest('.article-item[data-mail-idx]');
+    if (!item) return;
+    const idx = Number(item.dataset.mailIdx);
+    if (state.mails[idx]) openMail(state.mails[idx]);
+  });
+
+  els.viewMailReader.addEventListener('click', (e) => {
+    const img = e.target.closest('.inline-img');
+    if (img) {
+      els.lightboxImg.src = img.src;
+      els.lightboxLink.href = img.dataset.full || img.src;
+      els.lightbox.classList.remove('hidden');
+      return;
+    }
+    const replyBtn = e.target.closest('#btnReplyCurrentMail');
+    if (replyBtn) {
+      openComposeMail({
+        to: replyBtn.dataset.replyTo || '',
+        title: replyBtn.dataset.replyTitle || '',
+      });
+      return;
+    }
+    if (e.target.closest('#btnDeleteCurrentMail')) {
+      handleDeleteCurrentMail();
+    }
+  });
+
+  els.btnCloseMailModal.addEventListener('click', () => els.modalMail.classList.add('hidden'));
+  els.btnCancelMail.addEventListener('click', () => els.modalMail.classList.add('hidden'));
+  els.mailForm.addEventListener('submit', handleSubmitMail);
+
   // Post modal
   els.btnOpenPost.addEventListener('click', openPostModal);
   els.btnClosePost.addEventListener('click', () => els.modalPost.classList.add('hidden'));
@@ -1765,6 +2149,15 @@ function bindEvents() {
 
   // Reader push filters & clicks
   els.viewReader.addEventListener('click', (e) => {
+    const mailAuthorBtn = e.target.closest('[data-mail-author]');
+    if (mailAuthorBtn) {
+      openComposeMail({
+        to: mailAuthorBtn.dataset.mailAuthor || '',
+        title: mailAuthorBtn.dataset.mailSubject || '',
+      });
+      return;
+    }
+
     const img = e.target.closest('.inline-img');
     if (img) {
       els.lightboxImg.src = img.src;
@@ -1866,6 +2259,8 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if (!els.lightbox.classList.contains('hidden')) {
         els.lightbox.classList.add('hidden');
+      } else if (!els.modalMail.classList.contains('hidden')) {
+        els.modalMail.classList.add('hidden');
       } else if (!els.modalPost.classList.contains('hidden')) {
         els.modalPost.classList.add('hidden');
       } else {
@@ -1918,6 +2313,7 @@ function bindSwipeBackGesture() {
       if (
         !els.lightbox.classList.contains('hidden') ||
         !els.modalPost.classList.contains('hidden') ||
+        !els.modalMail.classList.contains('hidden') ||
         !els.modalKick.classList.contains('hidden') ||
         target?.closest?.('input, textarea, select, .terminal-screen-box, .reader-body.ansi-mode')
       ) {

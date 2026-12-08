@@ -3,15 +3,16 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=21';
+import { VT100Terminal } from './vt100.js?v=23';
 import {
   ScreenType,
   detectScreen,
   parseBoardList,
   parseArticleList,
+  parseMailList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=21';
+} from './ptt-parser.js?v=23';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -1354,6 +1355,389 @@ export class PttClient {
       await sleep(350);
 
       return await this._collectBoardListPages(4);
+    });
+  }
+
+  // ==================== MAIL (站內信箱：讀信 / 寫信 / 刪信) ====================
+
+  /**
+   * Internal helper: navigate to Mail Menu (私人信件區)
+   */
+  async _goMailMenuInternal() {
+    const cur = detectScreen(this.term);
+    if (cur.type === ScreenType.MAIL_MENU) return cur;
+    if (cur.type === ScreenType.MAIL_LIST) {
+      const rev = this.term.revision;
+      this.sendText(KEY_LEFT);
+      try {
+        return await this.waitFor((s, t) => t.revision > rev && s.type === ScreenType.MAIL_MENU, 4000, false);
+      } catch {}
+    }
+
+    await this.goMainMenu();
+    const rev = this.term.revision;
+    this.sendText('m');
+    await sleep(90);
+    this.sendText('\r');
+    return await this.waitFor(
+      (s, t) => t.revision > rev && (s.type === ScreenType.MAIL_MENU || s.type === ScreenType.MAIL_LIST),
+      8000,
+      false
+    );
+  }
+
+  /**
+   * Internal helper: navigate to Mail Inbox List (讀取所有私人信件)
+   */
+  async _goMailListInternal() {
+    const cur = detectScreen(this.term);
+    if (cur.type === ScreenType.MAIL_LIST) return cur;
+    if (cur.type === ScreenType.ARTICLE_VIEW) {
+      const rev = this.term.revision;
+      this.sendText(KEY_LEFT);
+      try {
+        const after = await this.waitFor(
+          (s, t) => t.revision > rev && (s.type === ScreenType.MAIL_LIST || s.type === ScreenType.ARTICLE_LIST),
+          4000,
+          false
+        );
+        if (after.type === ScreenType.MAIL_LIST) return after;
+      } catch {}
+    }
+
+    const menu = await this._goMailMenuInternal();
+    if (menu.type === ScreenType.MAIL_LIST) return menu;
+
+    const rev = this.term.revision;
+    this.sendText('r');
+    await sleep(90);
+    this.sendText('\r');
+
+    for (let step = 0; step < 4; step++) {
+      const s = await this.waitFor(
+        (sc, t) =>
+          t.revision > rev &&
+          (sc.type === ScreenType.MAIL_LIST ||
+            sc.type === ScreenType.PRESS_ANY_KEY ||
+            sc.type === ScreenType.MAIL_MENU),
+        8000,
+        false
+      );
+      if (s.type === ScreenType.MAIL_LIST) return s;
+      if (s.type === ScreenType.PRESS_ANY_KEY) {
+        const msg = this.term.getScreenText();
+        this.sendText(' ');
+        if (msg.includes('沒有信件') || msg.includes('無任何信件')) {
+          return { type: ScreenType.MAIL_LIST, empty: true };
+        }
+        await sleep(150);
+        continue;
+      }
+      if (s.type === ScreenType.MAIL_MENU) {
+        // Mailbox might be completely empty
+        return { type: ScreenType.MAIL_LIST, empty: true };
+      }
+    }
+    throw new Error('無法開啟站內信箱，請點右上角 >_ 查看終端機');
+  }
+
+  /**
+   * Load latest page of Mail Inbox
+   */
+  getMailList() {
+    return this.enqueue(async () => {
+      const res = await this._goMailListInternal();
+      if (res.empty) return { mails: [], header: '' };
+      return {
+        mails: parseMailList(this.term),
+        header: this.term.getLineText(0).trim(),
+      };
+    });
+  }
+
+  /**
+   * Load older mails (PageUp in MAIL_LIST)
+   */
+  loadOlderMails() {
+    return this.enqueue(async () => {
+      const cur = detectScreen(this.term);
+      if (cur.type !== ScreenType.MAIL_LIST) {
+        await this._goMailListInternal();
+      }
+      const beforeRev = this.term.revision;
+      this.sendText(KEY_PGUP);
+      await this.waitFor((_, t) => t.revision > beforeRev, 5000, false);
+      return {
+        mails: parseMailList(this.term),
+        header: this.term.getLineText(0).trim(),
+      };
+    });
+  }
+
+  /**
+   * Read a specific mail by its 1-based index number and collect all pages
+   */
+  readMail(mail, { onProgress, maxPages = 80 } = {}) {
+    this._abortArticleLoad = true;
+    return this.enqueue(async () => {
+      this._abortArticleLoad = false;
+
+      await this._goMailListInternal();
+
+      // Jump directly to mail number and open it
+      this.sendText(`${mail.num}\r`);
+      await sleep(170);
+      const revEnter = this.term.revision;
+      this.sendText(KEY_RIGHT);
+
+      let firstScreen;
+      try {
+        firstScreen = await this.waitFor(
+          (s, t) => t.revision > revEnter && (s.type === ScreenType.ARTICLE_VIEW || s.type === ScreenType.PRESS_ANY_KEY),
+          6000,
+          false
+        );
+      } catch {
+        throw new Error('信件無法開啟（可能已被刪除或連線逾時）');
+      }
+
+      if (firstScreen.type === ScreenType.PRESS_ANY_KEY) {
+        this.sendText(' ');
+        throw new Error('此信件無法讀取');
+      }
+
+      const lineMap = new Map();
+      const captureScreen = () => {
+        const meta = parseArticleStatusBar(this.term.getLineText(23));
+        if (!meta) return null;
+        const count = Math.min(23, meta.endLine - meta.startLine + 1);
+        for (let r = 0; r < count; r++) {
+          const lineNo = meta.startLine + r;
+          lineMap.set(lineNo, {
+            lineNo,
+            text: this.term.getLineText(r),
+            runs: this.term.getLineRuns(r),
+          });
+        }
+        return meta;
+      };
+
+      const buildSorted = () => Array.from(lineMap.values()).sort((a, b) => a.lineNo - b.lineNo);
+
+      let meta = captureScreen();
+      if (!meta) throw new Error('無法解析信件內容');
+
+      let lastEnd = meta.endLine;
+      let done = meta.percent >= 100;
+
+      if (onProgress) {
+        onProgress(parseFullArticle(buildSorted()), { percent: meta.percent, done, lineCount: lineMap.size });
+      }
+
+      let pages = 1;
+      while (!done && !this._abortArticleLoad && pages < maxPages) {
+        const rev = this.term.revision;
+        this.sendText(KEY_PGDN);
+        try {
+          await this.waitFor((_, t) => t.revision > rev, 4000, false);
+        } catch {
+          break;
+        }
+        if (this._abortArticleLoad) break;
+
+        const now = detectScreen(this.term);
+        if (now.type !== ScreenType.ARTICLE_VIEW) {
+          done = true;
+          break;
+        }
+        meta = captureScreen();
+        if (!meta) break;
+        pages++;
+        if (meta.percent >= 100 || meta.endLine <= lastEnd) done = true;
+        lastEnd = meta.endLine;
+
+        if (onProgress) {
+          onProgress(parseFullArticle(buildSorted()), {
+            percent: done ? 100 : meta.percent,
+            done,
+            lineCount: lineMap.size,
+          });
+        }
+      }
+
+      return parseFullArticle(buildSorted());
+    });
+  }
+
+  /**
+   * Leave currently open mail back to MAIL_LIST
+   */
+  leaveMail() {
+    this._abortArticleLoad = true;
+    return this.enqueue(async () => {
+      const s = detectScreen(this.term);
+      if (s.type === ScreenType.ARTICLE_VIEW) {
+        const rev = this.term.revision;
+        this.sendText(KEY_LEFT);
+        try {
+          await this.waitFor((x, t) => t.revision > rev && x.type === ScreenType.MAIL_LIST, 4000, false);
+        } catch {}
+      }
+    });
+  }
+
+  /**
+   * Delete a mail by its 1-based index number in MAIL_LIST ('d' -> 'y\r')
+   */
+  deleteMail(mailNum) {
+    return this.enqueue(async () => {
+      await this._goMailListInternal();
+      this.sendText(`${mailNum}\r`);
+      await sleep(170);
+
+      const revDel = this.term.revision;
+      this.sendText('d');
+      try {
+        await this.waitFor((_, t) => t.revision > revDel, 3000, false);
+      } catch {}
+
+      const row23 = this.term.getLineText(23);
+      if (row23.includes('刪除') || row23.includes('[y/N]') || row23.includes('[Y/n]')) {
+        const revConfirm = this.term.revision;
+        this.sendText('y\r');
+        try {
+          await this.waitFor((_, t) => t.revision > revConfirm, 4000, false);
+        } catch {}
+      }
+
+      return {
+        mails: parseMailList(this.term),
+        header: this.term.getLineText(0).trim(),
+      };
+    });
+  }
+
+  /**
+   * Send a private PTT mail (站內寄信):
+   * MAIL_MENU -> s\r -> recipient\r -> title\r -> body -> Ctrl+X -> s\r -> saveCopy(y/n)\r -> signature 0\r
+   */
+  sendMail({ to, title, body, saveCopy = true }) {
+    return this.enqueue(async () => {
+      const cleanTo = to.trim();
+      const cleanTitle = title.replace(/[\r\n]/g, ' ').trim();
+      if (!cleanTo) throw new Error('請輸入收件人 PTT 帳號');
+      if (!cleanTitle) throw new Error('請輸入信件主旨');
+
+      await this._goMailMenuInternal();
+
+      // 1. Trigger (S)end 站內寄信
+      let minRev = this.term.revision;
+      this.sendText('s');
+      await sleep(90);
+      this.sendText('\r');
+
+      const toScreen = await this.waitFor(
+        (sc, t) =>
+          t.revision > minRev &&
+          (sc.type === ScreenType.MAIL_TO || sc.type === ScreenType.PRESS_ANY_KEY),
+        6000,
+        false
+      );
+
+      if (toScreen.type === ScreenType.PRESS_ANY_KEY) {
+        const msg = this.term.getScreenText();
+        this.sendText(' ');
+        throw new Error(msg.includes('權限') ? '目前沒有寄信權限' : '目前無法使用站內寄信，請點 >_ 查看終端機');
+      }
+
+      // 2. Send recipient ID
+      minRev = this.term.revision;
+      this.sendText(cleanTo + '\r');
+
+      const afterTo = await this.waitFor(
+        (sc, t) =>
+          t.revision > minRev &&
+          (sc.type === ScreenType.MAIL_TITLE ||
+            sc.type === ScreenType.PRESS_ANY_KEY ||
+            sc.type === ScreenType.MAIL_MENU),
+        7000,
+        false
+      );
+
+      if (afterTo.type !== ScreenType.MAIL_TITLE) {
+        const full = this.term.getScreenText();
+        if (afterTo.type === ScreenType.PRESS_ANY_KEY) this.sendText(' ');
+        if (full.includes('拒收')) throw new Error(`對方（${cleanTo}）目前拒收站內信`);
+        if (full.includes('已滿')) throw new Error(`對方（${cleanTo}）信箱已滿`);
+        throw new Error(`找不到收件人「${cleanTo}」，請確認 PTT 帳號拼字（區分大小寫或空白）`);
+      }
+
+      // 3. Send Subject / Title
+      minRev = this.term.revision;
+      this.sendText(cleanTitle + '\r');
+      await this.waitFor((sc, t) => t.revision > minRev && sc.type === ScreenType.POST_EDITOR, 6000, false);
+
+      // 4. Send Body line by line in safe chunks
+      const lines = (body || '').replace(/\r\n/g, '\n').split('\n');
+      for (const line of lines) {
+        if (line.length > 0) {
+          for (let i = 0; i < line.length; i += 30) {
+            this.sendText(line.slice(i, i + 30));
+            await sleep(25);
+          }
+        }
+        this.sendText('\r');
+        await sleep(30);
+      }
+
+      // 5. Ctrl+X -> Save ('s')
+      minRev = this.term.revision;
+      this.sendText('\x18');
+      await this.waitFor((sc, t) => t.revision > minRev && sc.type === ScreenType.POST_SAVE, 6000, false);
+
+      minRev = this.term.revision;
+      this.sendText('s\r');
+
+      // 6. Handle saveCopy (自存底稿), signature (簽名檔), press any key until back to MAIL_MENU
+      for (let step = 0; step < 7; step++) {
+        const next = await this.waitFor(
+          (sc, t) =>
+            t.revision > minRev &&
+            (sc.type === ScreenType.MAIL_SAVE_COPY ||
+              sc.type === ScreenType.POST_SIGNATURE ||
+              sc.type === ScreenType.PRESS_ANY_KEY ||
+              sc.type === ScreenType.MAIL_MENU ||
+              sc.type === ScreenType.MAIL_LIST ||
+              sc.type === ScreenType.MAIN_MENU),
+          7000,
+          false
+        );
+
+        if (next.type === ScreenType.MAIL_SAVE_COPY) {
+          minRev = this.term.revision;
+          this.sendText((saveCopy ? 'y' : 'n') + '\r');
+          continue;
+        }
+        if (next.type === ScreenType.POST_SIGNATURE) {
+          minRev = this.term.revision;
+          this.sendText('0\r');
+          continue;
+        }
+        if (next.type === ScreenType.PRESS_ANY_KEY) {
+          minRev = this.term.revision;
+          this.sendText(' ');
+          continue;
+        }
+        if (
+          next.type === ScreenType.MAIL_MENU ||
+          next.type === ScreenType.MAIL_LIST ||
+          next.type === ScreenType.MAIN_MENU
+        ) {
+          return { ok: true };
+        }
+      }
+
+      return { ok: true };
     });
   }
 }

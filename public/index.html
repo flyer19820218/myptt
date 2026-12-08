@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png?v=6">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=6">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=6">
-  <link rel="stylesheet" href="/css/style.css?v=22">
+  <link rel="stylesheet" href="/css/style.css?v=23">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -134,6 +134,16 @@
       <section id="viewMenu" class="view hidden">
         <div class="menu-wrap">
           <div class="menu-quick-grid">
+            <button type="button" id="btnMenuMail" class="menu-tile">
+              <span class="menu-tile-icon">✉</span>
+              <span class="menu-tile-label">站內信箱</span>
+              <span class="menu-tile-sub">讀取私人信件</span>
+            </button>
+            <button type="button" id="btnMenuComposeMail" class="menu-tile">
+              <span class="menu-tile-icon">✎</span>
+              <span class="menu-tile-label">寫站內信</span>
+              <span class="menu-tile-sub">寄信給其他鄉民</span>
+            </button>
             <button type="button" id="btnMenuHotBoards" class="menu-tile">
               <span class="menu-tile-icon">🔥</span>
               <span class="menu-tile-label">熱門看板</span>
@@ -224,7 +234,7 @@
               <div id="settingsAccountInfo" class="muted">目前未登入</div>
               <button id="btnLogout" class="btn-danger btn-sm hidden">登出</button>
             </div>
-            <div class="muted" style="font-size:11px;margin-top:8px;text-align:right">MyPTT v22</div>
+            <div class="muted" style="font-size:11px;margin-top:8px;text-align:right">MyPTT v23</div>
           </div>
         </div>
       </section>
@@ -292,7 +302,32 @@
         </article>
       </section>
 
-      <!-- 7. Live BBS Terminal View -->
+      <!-- 7. Mail Inbox View (站內信收件匣) -->
+      <section id="viewMail" class="view hidden">
+        <div class="toolbar-sticky">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="mailFilterInput" type="search" placeholder="篩選信件主旨或寄件人…" autocomplete="off">
+          </div>
+          <button id="btnComposeMail" class="btn-compact btn-accent-compact">✎寫信</button>
+        </div>
+        <div id="mailListContainer" class="article-list"></div>
+        <div class="list-footer">
+          <button id="btnLoadOlderMails" class="btn-secondary btn-full">載入更早信件</button>
+        </div>
+      </section>
+
+      <!-- 8. Mail Reader View (讀信頁) -->
+      <section id="viewMailReader" class="view hidden">
+        <article class="reader-container">
+          <div id="mailReaderHeader" class="reader-header"></div>
+          <div id="mailReaderStreamStatus" class="stream-status hidden"></div>
+          <div id="mailReaderBody" class="reader-body"></div>
+          <div id="mailReaderMeta" class="reader-meta"></div>
+        </article>
+      </section>
+
+      <!-- 9. Live BBS Terminal View -->
       <section id="viewTerminal" class="view hidden">
         <div class="terminal-wrap">
           <div class="terminal-hint">
@@ -387,6 +422,38 @@
       </div>
     </div>
 
+    <!-- Compose / Reply Mail Modal -->
+    <div id="modalMail" class="modal-backdrop hidden">
+      <div class="modal-box modal-large">
+        <div class="modal-header">
+          <h3 id="mailModalTitle">撰寫站內信</h3>
+          <button id="btnCloseMailModal" class="icon-btn" aria-label="關閉">✕</button>
+        </div>
+        <form id="mailForm" class="post-form">
+          <label class="field">
+            <span>收件人（PTT 帳號）</span>
+            <input id="mailToInput" type="text" placeholder="輸入對方 PTT ID" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+          </label>
+          <label class="field">
+            <span>主旨</span>
+            <input id="mailTitleInput" type="text" placeholder="請輸入信件主旨" maxlength="60" required>
+          </label>
+          <label class="field">
+            <span>內文</span>
+            <textarea id="mailBodyInput" rows="9" placeholder="輸入信件內容…"></textarea>
+          </label>
+          <label class="checkbox-row">
+            <input id="chkMailSaveCopy" type="checkbox" checked>
+            <span>自存底稿（留一份寄件備份在信箱）</span>
+          </label>
+          <div class="modal-actions">
+            <button type="button" id="btnCancelMail" class="btn-secondary">取消</button>
+            <button type="submit" id="btnSubmitMail" class="btn-primary">寄出站內信</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- Image Lightbox -->
     <div id="lightbox" class="lightbox hidden">
       <button id="btnCloseLightbox" class="lightbox-close" aria-label="關閉">✕</button>
@@ -401,6 +468,6 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <script type="module" src="/js/app.js?v=21"></script>
+  <script type="module" src="/js/app.js?v=23"></script>
 </body>
 </html>

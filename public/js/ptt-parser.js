@@ -26,6 +26,11 @@ export const ScreenType = {
   POST_SAVE: 'POST_SAVE',
   POST_SIGNATURE: 'POST_SIGNATURE',
   BOARD_PROMPT: 'BOARD_PROMPT',
+  MAIL_MENU: 'MAIL_MENU',
+  MAIL_LIST: 'MAIL_LIST',
+  MAIL_TO: 'MAIL_TO',
+  MAIL_TITLE: 'MAIL_TITLE',
+  MAIL_SAVE_COPY: 'MAIL_SAVE_COPY',
 };
 
 /**
@@ -74,6 +79,9 @@ export function detectScreen(term) {
   if (full.includes('檔案處理') && (full.includes('儲存檔案') || full.includes('(S)'))) {
     return { type: ScreenType.POST_SAVE };
   }
+  if (full.includes('是否自存底稿') || full.includes('自存底稿')) {
+    return { type: ScreenType.MAIL_SAVE_COPY };
+  }
   if (full.includes('請選擇簽名檔')) {
     return { type: ScreenType.POST_SIGNATURE };
   }
@@ -82,6 +90,16 @@ export function detectScreen(term) {
   }
   if (full.includes('發表文章於【') && (full.includes('標題：') || full.includes('標題:'))) {
     return { type: ScreenType.POST_TITLE };
+  }
+  if (full.includes('收信人：') || full.includes('收信人:') || full.includes('請輸入收信人')) {
+    return { type: ScreenType.MAIL_TO };
+  }
+  if (
+    (full.includes('主題：') || full.includes('主題:') || full.includes('請輸入標題')) &&
+    !full.includes('發表文章於【') &&
+    !row2.includes('編號')
+  ) {
+    return { type: ScreenType.MAIL_TITLE };
   }
 
   // 3. Push prompt on row 23 (takes precedence over ARTICLE_VIEW / ARTICLE_LIST)
@@ -113,6 +131,23 @@ export function detectScreen(term) {
   const articleMeta = parseArticleStatusBar(row23);
   if (articleMeta) {
     return { type: ScreenType.ARTICLE_VIEW, ...articleMeta };
+  }
+
+  // 5.5 Mail Inbox List (私人信件列表 — check BEFORE Article List / Board List!)
+  if (
+    (row2.includes('編號') && row2.includes('信') && row2.includes('標')) ||
+    ((row0.includes('【郵件選單】') || row0.includes('私人信件')) && row2.includes('編號') && row2.includes('作'))
+  ) {
+    return { type: ScreenType.MAIL_LIST, header: row0.trim() };
+  }
+
+  // 5.6 Mail Submenu (電子郵件選單)
+  if (
+    row0.includes('【電子郵件】') ||
+    (row0.includes('【郵件選單】') && !row2.includes('編號')) ||
+    (full.includes('(R)ead') && full.includes('(S)end') && full.includes('站內寄信'))
+  ) {
+    return { type: ScreenType.MAIL_MENU };
   }
 
   // 6. Article List (Board view)
@@ -467,6 +502,79 @@ export function parseArticleList(term) {
     });
   }
   return articles;
+}
+
+/**
+ * Parse Mail Inbox rows (rows 3..22)
+ * Example rows:
+ *   ">  123 + 12/07 senderID     ◇ 信件標題..."
+ *   "   124   12/08 senderID     R: Re: 回覆標題..."
+ */
+export function parseMailList(term) {
+  const mails = [];
+  const rowRe =
+    /^\s*(?:([>●])(?=\s+\d+))?\s*(\d+)\s*([+msM!~DNrR*])?\s*((?:1[0-2]|(?<!\d)[1-9])\/\d{2})\s+(\S+)\s+(.*)$/;
+
+  for (let r = 3; r <= 22; r++) {
+    const raw = term.getLineText(r);
+    if (!raw || !raw.trim()) continue;
+
+    let hasCursor = false;
+    let num = -1;
+    let status = '';
+    let date = '';
+    let sender = '';
+    let titleRaw = '';
+
+    const m = raw.match(rowRe);
+    if (m) {
+      hasCursor = Boolean(m[1]);
+      num = parseInt(m[2], 10);
+      status = (m[3] || '').trim();
+      date = (m[4] || '').trim();
+      sender = (m[5] || '').trim();
+      titleRaw = (m[6] || '').trim();
+    } else {
+      const idxSlice = term.getSlice(r, 1, 7).replace(/[>●]/g, '').trim();
+      num = parseInt(idxSlice, 10);
+      if (Number.isNaN(num)) continue;
+      hasCursor = term.getSlice(r, 0, 2).includes('>') || term.getSlice(r, 0, 2).includes('●');
+      status = term.getSlice(r, 7, 9).trim();
+      date = term.getSlice(r, 9, 15).trim();
+      sender = term.getSlice(r, 15, 29).trim();
+      titleRaw = term.getSlice(r, 29, 80).trim();
+      if (!date || !titleRaw) continue;
+    }
+
+    if (Number.isNaN(num) || num <= 0) continue;
+
+    let prefix = '';
+    let title = titleRaw;
+    const pm = titleRaw.match(/^(◇|□|R:|Re:|Fw:|轉)\s*(.*)$/);
+    if (pm) {
+      prefix = pm[1];
+      title = pm[2];
+    }
+
+    const unread = status === '+' || status === 'N' || status === 'M';
+
+    mails.push({
+      row: r,
+      num,
+      hasCursor,
+      status,
+      unread,
+      date,
+      sender,
+      prefix,
+      title,
+      titleRaw,
+    });
+  }
+
+  // Newest mail first (highest num first)
+  mails.sort((a, b) => b.num - a.num);
+  return mails;
 }
 
 /**

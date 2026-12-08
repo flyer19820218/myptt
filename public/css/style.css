@@ -939,9 +939,50 @@ textarea {
 .reader-info-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
+  align-items: center;
+  gap: 6px 14px;
   font-size: 12.5px;
   color: var(--text-muted);
+}
+
+.reader-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.btn-mini-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-mini-action:hover,
+.btn-mini-action:active {
+  background: var(--bg-hover);
+  border-color: var(--cyan);
+}
+
+.btn-mini-action.btn-mini-danger {
+  color: var(--red);
+}
+
+.btn-mini-action.btn-mini-danger:hover {
+  border-color: var(--red);
+}
+
+.mail-item-unread .article-title {
+  color: var(--accent);
+  font-weight: 800;
 }
 
 .stream-status {
