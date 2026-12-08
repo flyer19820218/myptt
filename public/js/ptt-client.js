@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=15';
+import { VT100Terminal } from './vt100.js?v=16';
 import {
   ScreenType,
   detectScreen,
@@ -11,7 +11,7 @@ import {
   parseArticleList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=15';
+} from './ptt-parser.js?v=16';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -537,40 +537,67 @@ export class PttClient {
       return this._parseCurrentBoardPage(cur0.boardName);
     }
 
-    // Ensure we are on a screen that accepts 's' (Main Menu / Board List / Article List)
-    const cur = detectScreen(this.term);
-    if (
-      cur.type !== ScreenType.MAIN_MENU &&
-      cur.type !== ScreenType.BOARD_LIST &&
-      cur.type !== ScreenType.ARTICLE_LIST
-    ) {
-      await this.goMainMenu();
-    }
-
-    // 1. Send 's' and wait for PTT to display "請輸入看板名稱" prompt (Row 0 in pttbbs!)
-    const revBeforeS = this.term.revision;
-    this.sendText('s');
-    try {
-      await this.waitFor(
-        (sc, t) => t.revision > revBeforeS && sc.type === ScreenType.BOARD_PROMPT,
-        2500,
-        false
-      );
-    } catch {
-      await sleep(200);
-    }
-
-    // 2. Send exact board name + Enter, tracking revision cleanly
+    // Fast direct path: if currently on BOARD_LIST and target board is visible on screen,
+    // jump by its index number + RIGHT arrow (completely bypasses 's' prompt quirks!)
     let minRev = this.term.revision;
-    this.sendText(target + '\r');
+    let enteredDirectly = false;
+    if (cur0.type === ScreenType.BOARD_LIST) {
+      const visibleBoards = parseBoardList(this.term);
+      const found = visibleBoards.find(
+        (b) => !b.isFolder && b.name.toLowerCase() === target.toLowerCase()
+      );
+      if (found) {
+        this.sendText(`${found.index}\r`);
+        await sleep(160);
+        minRev = this.term.revision;
+        this.sendText(KEY_RIGHT);
+        enteredDirectly = true;
+      }
+    }
+
+    if (!enteredDirectly) {
+      // Ensure we are on a screen that accepts 's' (Main Menu / Board List / Article List)
+      const cur = detectScreen(this.term);
+      if (
+        cur.type !== ScreenType.MAIN_MENU &&
+        cur.type !== ScreenType.BOARD_LIST &&
+        cur.type !== ScreenType.ARTICLE_LIST
+      ) {
+        await this.goMainMenu();
+      }
+
+      // 1. Send 's' and wait for PTT to display "請輸入看板名稱" prompt
+      const revBeforeS = this.term.revision;
+      this.sendText('s');
+      try {
+        await this.waitFor(
+          (sc, t) => t.revision > revBeforeS && sc.type === ScreenType.BOARD_PROMPT,
+          2500,
+          false
+        );
+      } catch {
+        await sleep(220);
+      }
+
+      // 2. Send exact board name + Enter
+      minRev = this.term.revision;
+      this.sendText(target + '\r');
+    }
 
     // 3. Step through 18+ prompt, custom ANSI welcome banner (進板畫面), until ARTICLE_LIST
-    for (let step = 0; step < 8; step++) {
-      const s = await this.waitFor(
-        (sc, t) => t.revision > minRev && sc.type !== ScreenType.BOARD_PROMPT,
-        8000,
-        false
-      );
+    let stayedCount = 0;
+    for (let step = 0; step < 10; step++) {
+      let s;
+      try {
+        s = await this.waitFor(
+          (sc, t) => t.revision > minRev && sc.type !== ScreenType.BOARD_PROMPT,
+          5000,
+          false
+        );
+      } catch {
+        // Re-check current screen in case update settled right before waitFor
+        s = detectScreen(this.term);
+      }
 
       if (s.type === ScreenType.ARTICLE_LIST) {
         return this._parseCurrentBoardPage(s.boardName || target);
@@ -592,8 +619,51 @@ export class PttClient {
         continue;
       }
 
-      if (s.type === ScreenType.MAIN_MENU || s.type === ScreenType.BOARD_LIST) {
-        throw new Error(`找不到看板「${target}」，請確認英文板名拼字。`);
+      // If still on BOARD_LIST: PTT may have cleared 's' prompt first OR moved cursor onto target board
+      if (s.type === ScreenType.BOARD_LIST) {
+        stayedCount++;
+        if (stayedCount === 1) {
+          // Wait briefly for board transition packet, then check if cursor landed on target board
+          await sleep(320);
+          const after = detectScreen(this.term);
+          if (after.type === ScreenType.ARTICLE_LIST) {
+            return this._parseCurrentBoardPage(after.boardName || target);
+          }
+          if (after.type === ScreenType.OVER_18 || after.type === ScreenType.PRESS_ANY_KEY || after.type === ScreenType.UNKNOWN) {
+            minRev = this.term.revision;
+            this.sendText(after.type === ScreenType.OVER_18 ? 'y\r' : ' ');
+            continue;
+          }
+          const rows = parseBoardList(this.term);
+          const cursorRow = rows.find((b) => b.hasCursor && !b.isFolder);
+          if (cursorRow && cursorRow.name.toLowerCase() === target.toLowerCase()) {
+            minRev = this.term.revision;
+            this.sendText(KEY_RIGHT);
+            continue;
+          }
+        }
+        if (stayedCount >= 2) {
+          throw new Error(`找不到看板「${target}」，請點右上角 >_ 查看終端機`);
+        }
+        minRev = this.term.revision;
+        continue;
+      }
+
+      // If on MAIN_MENU: 's' in Main Menu may select board without entering -> press 'r' or Enter
+      if (s.type === ScreenType.MAIN_MENU) {
+        stayedCount++;
+        if (stayedCount === 1) {
+          await sleep(260);
+          const after = detectScreen(this.term);
+          if (after.type === ScreenType.ARTICLE_LIST) {
+            return this._parseCurrentBoardPage(after.boardName || target);
+          }
+          // Try entering selected board from Main Menu
+          minRev = this.term.revision;
+          this.sendText('r\r');
+          continue;
+        }
+        throw new Error(`無法從主選單進入看板「${target}」，請點右上角 >_ 查看終端機`);
       }
     }
 
