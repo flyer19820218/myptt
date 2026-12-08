@@ -3,7 +3,7 @@
  * Powers the "免帳號直接逛" mode with identical data models to PttClient!
  */
 
-import { extractMediaUrls } from './ptt-parser.js?v=14';
+import { extractMediaUrls } from './ptt-parser.js?v=15';
 
 const FAV_STORAGE_KEY = 'myptt_guest_favs';
 const DEFAULT_FAVS = ['Gossiping', 'Stock', 'C_Chat', 'Baseball', 'NBA', 'Lifeismoney', 'Tech_Job'];

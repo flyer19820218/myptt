@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=14';
+import { VT100Terminal } from './vt100.js?v=15';
 import {
   ScreenType,
   detectScreen,
@@ -11,7 +11,7 @@ import {
   parseArticleList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=14';
+} from './ptt-parser.js?v=15';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -547,17 +547,17 @@ export class PttClient {
       await this.goMainMenu();
     }
 
-    // 1. Send 's' and wait for PTT to display "請輸入看板名稱" prompt
+    // 1. Send 's' and wait for PTT to display "請輸入看板名稱" prompt (Row 0 in pttbbs!)
     const revBeforeS = this.term.revision;
     this.sendText('s');
     try {
       await this.waitFor(
-        (_, t) => t.revision > revBeforeS && t.getLineText(1).includes('請輸入看板名稱'),
-        2000,
+        (sc, t) => t.revision > revBeforeS && sc.type === ScreenType.BOARD_PROMPT,
+        2500,
         false
       );
     } catch {
-      await sleep(180);
+      await sleep(200);
     }
 
     // 2. Send exact board name + Enter, tracking revision cleanly
@@ -567,9 +567,7 @@ export class PttClient {
     // 3. Step through 18+ prompt, custom ANSI welcome banner (進板畫面), until ARTICLE_LIST
     for (let step = 0; step < 8; step++) {
       const s = await this.waitFor(
-        (sc, t) =>
-          t.revision > minRev &&
-          !t.getLineText(1).includes('請輸入看板名稱'),
+        (sc, t) => t.revision > minRev && sc.type !== ScreenType.BOARD_PROMPT,
         8000,
         false
       );
@@ -970,15 +968,27 @@ export class PttClient {
 
         // Locate the exact article via #AID (100% exact even on 700k+ boards!)
         if (aid && aid.startsWith('#')) {
-          const revAid = this.term.revision;
+          const revHash = this.term.revision;
           this.sendText('#');
-          await sleep(140);
+          try {
+            await this.waitFor(
+              (_, t) => t.revision > revHash && t.getScreenText().includes('文章代碼'),
+              2000,
+              false
+            );
+          } catch {
+            await sleep(180);
+          }
+          const revAid = this.term.revision;
           this.sendText(aid.slice(1) + '\r');
           try {
-            await this.waitFor((_, t) => t.revision > revAid, 3000, false);
+            await this.waitFor(
+              (_, t) => t.revision > revAid && !t.getScreenText().includes('搜尋文章代碼'),
+              3500,
+              false
+            );
           } catch {}
-          await sleep(160);
-          // Check if PTT reported "找不到這個文章代碼"
+          await sleep(150);
           const row23Aid = this.term.getLineText(23);
           if (row23Aid.includes('找不到')) {
             this.sendText(' ');

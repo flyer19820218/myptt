@@ -25,6 +25,7 @@ export const ScreenType = {
   POST_EDITOR: 'POST_EDITOR',
   POST_SAVE: 'POST_SAVE',
   POST_SIGNATURE: 'POST_SIGNATURE',
+  BOARD_PROMPT: 'BOARD_PROMPT',
 };
 
 /**
@@ -93,6 +94,11 @@ export function detectScreen(term) {
     return { type: ScreenType.PUSH_PROMPT, promptLine: row23.trim() };
   }
 
+  // 3.5 Board jump prompt ('s' -> "請輸入看板名稱(按空白鍵自動搜尋):") — printed on Row 0 in pttbbs!
+  if (full.includes('請輸入看板名稱')) {
+    return { type: ScreenType.BOARD_PROMPT };
+  }
+
   // 4. Over-18 age verification screen
   if (
     full.includes('您是否已滿十八歲') ||
@@ -122,12 +128,10 @@ export function detectScreen(term) {
   }
 
   // 7. Board List (Favorites, Hot Boards, All Boards, Sub-class)
-  // Ignore if row 1 is currently showing the 's' board-jump input prompt!
   if (
-    !row1.includes('請輸入看板名稱') &&
-    (row0.includes('【看板列表】') ||
-      row23.includes('我的最愛') ||
-      (row2.includes('編號') && row2.includes('看') && row2.includes('板')))
+    row0.includes('【看板列表】') ||
+    row23.includes('我的最愛') ||
+    (row2.includes('編號') && row2.includes('看') && row2.includes('板'))
   ) {
     let listKind = 'BOARD_LIST';
     if (
