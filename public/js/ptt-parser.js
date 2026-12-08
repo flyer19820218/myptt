@@ -657,6 +657,27 @@ export function parseFullArticle(lineList) {
   };
 }
 
+const PTT_AID_TABLE = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
+
+/**
+ * Convert PTT article filename/URL (e.g. "M.1796622759.A.3DD.html") into official PTT AID ("#1xxxxxxx")
+ */
+export function filenameToAid(urlOrFilename) {
+  if (!urlOrFilename) return '';
+  const m = String(urlOrFilename).match(/([MG])\.(\d+)\.A\.([0-9A-Fa-f]{1,3})/);
+  if (!m) return '';
+  const type = m[1] === 'G' ? 1n : 0n;
+  const v1 = BigInt(parseInt(m[2], 10));
+  const v2 = BigInt(parseInt(m[3], 16));
+  let aidu = (type << 44n) | (v1 << 12n) | v2;
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out = PTT_AID_TABLE[Number(aidu & 63n)] + out;
+    aidu >>= 6n;
+  }
+  return '#' + out;
+}
+
 /**
  * Extract image and YouTube media URLs from a text line
  */

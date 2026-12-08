@@ -2,9 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=13';
-import { WebPttClient } from './web-ptt-client.js?v=13';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=13';
+import { PttClient } from './ptt-client.js?v=14';
+import { WebPttClient } from './web-ptt-client.js?v=14';
+import { filenameToAid } from './ptt-parser.js?v=14';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=14';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -102,6 +103,7 @@ const state = {
   pinned: [],
   inBoardSearch: false,
   readerSource: 'articles', // articles | hotArticles
+  readerOpenedViaBbs: false,
   currentArticleMeta: null,
   currentArticleData: null,
   ansiMode: false,
@@ -337,12 +339,9 @@ function showView(viewName, { restoreScroll = false } = {}) {
   els.btnToggleAnsi.classList.toggle('active', state.ansiMode);
 
   if (viewName === 'reader') {
-    const canPush = !state.webMode && state.readerSource === 'articles';
     els.pushInput.placeholder = state.webMode
       ? '免帳號唯讀模式（點主選單登入即可推文）'
-      : canPush
-        ? '輸入推文內容…'
-        : '請從看板進入文章即可推文';
+      : '輸入推文內容…';
   }
 
   updateTopbar();
@@ -893,6 +892,7 @@ async function openArticle(articleMeta, { source = 'articles' } = {}) {
   setLoading(true);
 
   const readerClient = source === 'hotArticles' || articleMeta.href ? webClient : activeClient();
+  state.readerOpenedViaBbs = readerClient === client;
 
   try {
     const parsed = await readerClient.readArticle(articleMeta, {
@@ -1100,24 +1100,31 @@ async function handleSubmitPush(e) {
   const text = els.pushInput.value.trim();
   if (!text) return;
 
-  if (state.webMode) {
+  if (state.webMode || !client.loggedIn) {
     showToast('免帳號模式無法推文，請點上方「主選單 → 登入 PTT」', 3200);
     return;
   }
-  if (state.readerSource === 'hotArticles') {
-    showToast('請先進入該看板點開此文章即可推文', 3200);
-    return;
-  }
+
+  const boardName = state.currentArticleData?.board || state.currentBoard || '';
+  const articleUrl = extractCurrentArticleUrl();
+  const aid = filenameToAid(articleUrl);
 
   els.btnPushSend.disabled = true;
   setLoading(true);
 
   try {
-    await client.pushCurrentArticle({ type: state.pushType, text });
+    await client.pushArticle({
+      boardName,
+      aid,
+      articleMeta: state.currentArticleMeta,
+      alreadyInBbsArticle: state.readerOpenedViaBbs,
+      type: state.pushType,
+      text,
+    });
     els.pushInput.value = '';
     showToast('推文成功！正在更新留言…');
     await openArticle(state.currentArticleMeta, { source: state.readerSource });
-    setTimeout(scrollReaderToBottom, 220);
+    setTimeout(scrollReaderToBottom, 240);
   } catch (err) {
     showToast(err.message || '推文失敗', 3800);
   } finally {
@@ -1140,7 +1147,7 @@ async function openPostModal() {
 
   try {
     setLoading(true);
-    const cats = await client.fetchBoardPostCategories();
+    const cats = await client.fetchBoardPostCategories(state.currentBoard);
     if (cats && cats.length > 0) {
       els.postCatWrap.classList.remove('hidden');
       els.postCatSelect.innerHTML =
@@ -1172,7 +1179,7 @@ async function handleSubmitPost(e) {
   setLoading(true);
 
   try {
-    await client.postNewArticle({ categoryNum, title, body });
+    await client.postNewArticle({ boardName: state.currentBoard, categoryNum, title, body });
     els.modalPost.classList.add('hidden');
     showToast('文章發表成功！');
     await openBoard(state.currentBoard);

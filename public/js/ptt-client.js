@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=13';
+import { VT100Terminal } from './vt100.js?v=14';
 import {
   ScreenType,
   detectScreen,
@@ -11,7 +11,7 @@ import {
   parseArticleList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=13';
+} from './ptt-parser.js?v=14';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -520,81 +520,93 @@ export class PttClient {
   }
 
   /**
+   * Internal (non-enqueued) helper to jump directly into a board by name
+   */
+  async _enterBoardInternal(boardName) {
+    this._abortArticleLoad = true;
+    const target = boardName.trim();
+    if (!target) throw new Error('請輸入看板名稱');
+
+    // If already in ARTICLE_LIST of the exact target board, no need to re-enter
+    const cur0 = detectScreen(this.term);
+    if (
+      cur0.type === ScreenType.ARTICLE_LIST &&
+      cur0.boardName &&
+      cur0.boardName.toLowerCase() === target.toLowerCase()
+    ) {
+      return this._parseCurrentBoardPage(cur0.boardName);
+    }
+
+    // Ensure we are on a screen that accepts 's' (Main Menu / Board List / Article List)
+    const cur = detectScreen(this.term);
+    if (
+      cur.type !== ScreenType.MAIN_MENU &&
+      cur.type !== ScreenType.BOARD_LIST &&
+      cur.type !== ScreenType.ARTICLE_LIST
+    ) {
+      await this.goMainMenu();
+    }
+
+    // 1. Send 's' and wait for PTT to display "請輸入看板名稱" prompt
+    const revBeforeS = this.term.revision;
+    this.sendText('s');
+    try {
+      await this.waitFor(
+        (_, t) => t.revision > revBeforeS && t.getLineText(1).includes('請輸入看板名稱'),
+        2000,
+        false
+      );
+    } catch {
+      await sleep(180);
+    }
+
+    // 2. Send exact board name + Enter, tracking revision cleanly
+    let minRev = this.term.revision;
+    this.sendText(target + '\r');
+
+    // 3. Step through 18+ prompt, custom ANSI welcome banner (進板畫面), until ARTICLE_LIST
+    for (let step = 0; step < 8; step++) {
+      const s = await this.waitFor(
+        (sc, t) =>
+          t.revision > minRev &&
+          !t.getLineText(1).includes('請輸入看板名稱'),
+        8000,
+        false
+      );
+
+      if (s.type === ScreenType.ARTICLE_LIST) {
+        return this._parseCurrentBoardPage(s.boardName || target);
+      }
+
+      if (s.type === ScreenType.OVER_18) {
+        if (this.autoOver18) {
+          minRev = this.term.revision;
+          this.sendText('y\r');
+          continue;
+        } else {
+          throw new Error('此看板需年滿 18 歲（請於主選單設定開啟自動確認，或在終端機確認）。');
+        }
+      }
+
+      if (s.type === ScreenType.PRESS_ANY_KEY || s.type === ScreenType.UNKNOWN) {
+        minRev = this.term.revision;
+        this.sendText(' ');
+        continue;
+      }
+
+      if (s.type === ScreenType.MAIN_MENU || s.type === ScreenType.BOARD_LIST) {
+        throw new Error(`找不到看板「${target}」，請確認英文板名拼字。`);
+      }
+    }
+
+    throw new Error(`無法進入看板「${target}」（可點右上角 >_ 查看終端機）`);
+  }
+
+  /**
    * Jump directly into any board by English name using PTT's 's' shortcut
-   * Safely handles board-jump prompt, 18+ confirmation, and custom ANSI welcome banners!
    */
   enterBoard(boardName) {
-    return this.enqueue(async () => {
-      this._abortArticleLoad = true;
-      const target = boardName.trim();
-      if (!target) throw new Error('請輸入看板名稱');
-
-      // Ensure we are on a screen that accepts 's' (Main Menu / Board List / Article List)
-      const cur = detectScreen(this.term);
-      if (
-        cur.type !== ScreenType.MAIN_MENU &&
-        cur.type !== ScreenType.BOARD_LIST &&
-        cur.type !== ScreenType.ARTICLE_LIST
-      ) {
-        await this.goMainMenu();
-      }
-
-      // 1. Send 's' and wait for PTT to display "請輸入看板名稱" prompt
-      const revBeforeS = this.term.revision;
-      this.sendText('s');
-      try {
-        await this.waitFor(
-          (_, t) => t.revision > revBeforeS && t.getLineText(1).includes('請輸入看板名稱'),
-          2000,
-          false
-        );
-      } catch {
-        await sleep(180);
-      }
-
-      // 2. Send exact board name + Enter, tracking revision cleanly
-      let minRev = this.term.revision;
-      this.sendText(target + '\r');
-
-      // 3. Step through 18+ prompt, custom ANSI welcome banner (進板畫面), until ARTICLE_LIST
-      for (let step = 0; step < 8; step++) {
-        const s = await this.waitFor(
-          (sc, t) =>
-            t.revision > minRev &&
-            !t.getLineText(1).includes('請輸入看板名稱'),
-          8000,
-          false
-        );
-
-        if (s.type === ScreenType.ARTICLE_LIST) {
-          return this._parseCurrentBoardPage(s.boardName || target);
-        }
-
-        if (s.type === ScreenType.OVER_18) {
-          if (this.autoOver18) {
-            minRev = this.term.revision;
-            this.sendText('y\r');
-            continue;
-          } else {
-            throw new Error('此看板需年滿 18 歲（請於主選單設定開啟自動確認，或在終端機確認）。');
-          }
-        }
-
-        if (s.type === ScreenType.PRESS_ANY_KEY || s.type === ScreenType.UNKNOWN) {
-          // Dismiss board welcome banner (進板畫面, even custom ASCII art without "任意鍵")
-          minRev = this.term.revision;
-          this.sendText(' ');
-          continue;
-        }
-
-        // Returned directly to MAIN_MENU or BOARD_LIST without prompt -> board not found
-        if (s.type === ScreenType.MAIN_MENU || s.type === ScreenType.BOARD_LIST) {
-          throw new Error(`找不到看板「${target}」，請確認英文板名拼字。`);
-        }
-      }
-
-      throw new Error(`無法進入看板「${target}」（可點右上角 >_ 查看終端機）`);
-    });
+    return this.enqueue(() => this._enterBoardInternal(boardName));
   }
 
   _parseCurrentBoardPage(boardName) {
@@ -926,23 +938,82 @@ export class PttClient {
   }
 
   /**
-   * Push / Boo / Arrow on the currently open article!
+   * Push / Boo / Arrow on ANY open article!
+   * Auto-navigates BBS terminal to the board + #AID (or matching row) if not already on that article.
    * type: '1' (推) | '2' (噓) | '3' (→)
    */
-  pushCurrentArticle({ type = '1', text }) {
+  pushArticle({ boardName = '', aid = '', articleMeta = null, alreadyInBbsArticle = false, type = '1', text }) {
     return this.enqueue(async () => {
       const clean = text.replace(/[\r\n]/g, ' ').trim();
       if (!clean) throw new Error('推文內容不可為空');
+      if (!this.loggedIn) throw new Error('請先登入 PTT 帳號再推文');
 
-      const cur = detectScreen(this.term);
-      if (cur.type !== ScreenType.ARTICLE_VIEW && cur.type !== ScreenType.ARTICLE_LIST) {
-        throw new Error('請先開啟文章再推文');
+      let cur = detectScreen(this.term);
+
+      // If BBS terminal is NOT currently inside this exact article, auto-locate it!
+      if (!alreadyInBbsArticle || cur.type !== ScreenType.ARTICLE_VIEW) {
+        if (!boardName) {
+          throw new Error('找不到看板資訊，請重新點開文章再試');
+        }
+
+        // Leave any other open article first
+        if (cur.type === ScreenType.ARTICLE_VIEW) {
+          const revLeave = this.term.revision;
+          this.sendText(KEY_LEFT);
+          try {
+            await this.waitFor((s, t) => t.revision > revLeave && s.type === ScreenType.ARTICLE_LIST, 4000, false);
+          } catch {}
+        }
+
+        // Enter the target board cleanly
+        await this._enterBoardInternal(boardName);
+
+        // Locate the exact article via #AID (100% exact even on 700k+ boards!)
+        if (aid && aid.startsWith('#')) {
+          const revAid = this.term.revision;
+          this.sendText('#');
+          await sleep(140);
+          this.sendText(aid.slice(1) + '\r');
+          try {
+            await this.waitFor((_, t) => t.revision > revAid, 3000, false);
+          } catch {}
+          await sleep(160);
+          // Check if PTT reported "找不到這個文章代碼"
+          const row23Aid = this.term.getLineText(23);
+          if (row23Aid.includes('找不到')) {
+            this.sendText(' ');
+            throw new Error('PTT 找不到此篇文章（可能已被刪除）');
+          }
+        } else if (articleMeta && articleMeta.num > 0 && !articleMeta.isPinned) {
+          this.sendText(`${articleMeta.num}\r`);
+          await sleep(200);
+        } else if (articleMeta) {
+          // Match by title + author on current board screen
+          const list = parseArticleList(this.term);
+          const match =
+            list.find((a) => a.author === articleMeta.author && a.titleRaw === articleMeta.titleRaw) ||
+            list.find((a) => a.author === articleMeta.author && a.title === articleMeta.title) ||
+            list.find((a) => a.title === articleMeta.title);
+          const cursorItem = list.find((a) => a.hasCursor) || list[0];
+          if (!match) {
+            throw new Error('無法在看板最新頁定位此文章，請切到終端機或重整後再試');
+          }
+          if (cursorItem) {
+            const diff = match.row - cursorItem.row;
+            if (diff < 0) {
+              for (let k = 0; k < -diff; k++) this.sendText(KEY_UP);
+            } else if (diff > 0) {
+              for (let k = 0; k < diff; k++) this.sendText(KEY_DOWN);
+            }
+            await sleep(180);
+          }
+        }
       }
 
-      // Send Shift+X ('X')
+      // Now BBS cursor is on the exact target article (in ARTICLE_VIEW or ARTICLE_LIST) -> press Shift+X!
       const beforeRev = this.term.revision;
       this.sendText('X');
-      await this.waitFor((_, t) => t.revision > beforeRev, 4000, false);
+      await this.waitFor((_, t) => t.revision > beforeRev, 5000, false);
 
       let row23 = this.term.getLineText(23).trim();
 
@@ -952,9 +1023,9 @@ export class PttClient {
         row23.includes('間隔') ||
         row23.includes('權限') ||
         row23.includes('不能') ||
-        row23.includes('時間太短')
+        row23.includes('時間太短') ||
+        row23.includes('已達上限')
       ) {
-        // Clear prompt if needed
         this.sendText(' ');
         throw new Error(row23);
       }
@@ -965,16 +1036,16 @@ export class PttClient {
         this.sendText(String(type));
         await this.waitFor((_, t) => t.revision > rev2, 4000, false);
         row23 = this.term.getLineText(23).trim();
-        if (row23.includes('禁止') || row23.includes('無法')) {
+        if (row23.includes('禁止') || row23.includes('無法') || row23.includes('權限')) {
           this.sendText(' ');
           throw new Error(row23);
         }
       }
 
-      // Now PTT expects the push text + Enter
+      // Send push text + Enter
       const rev3 = this.term.revision;
       this.sendText(clean + '\r');
-      await this.waitFor((_, t) => t.revision > rev3, 4000, false);
+      await this.waitFor((_, t) => t.revision > rev3, 5000, false);
 
       // Confirm "確定[y/N]:"
       row23 = this.term.getLineText(23).trim();
@@ -991,11 +1062,15 @@ export class PttClient {
   /**
    * Start composing a post to fetch real categories from the current board
    */
-  fetchBoardPostCategories() {
+  fetchBoardPostCategories(boardName = '') {
     return this.enqueue(async () => {
       const cur = detectScreen(this.term);
       if (cur.type !== ScreenType.ARTICLE_LIST) {
-        throw new Error('請先進入看板');
+        if (boardName) {
+          await this._enterBoardInternal(boardName);
+        } else {
+          throw new Error('請先進入看板');
+        }
       }
       const beforeRev = this.term.revision;
       this.sendText('\x10'); // Ctrl+P
@@ -1031,14 +1106,18 @@ export class PttClient {
   /**
    * Publish a new article in the current board (Ctrl+P -> category -> title -> body -> Ctrl+X -> s -> 0)
    */
-  postNewArticle({ categoryNum = '', title, body }) {
+  postNewArticle({ boardName = '', categoryNum = '', title, body }) {
     return this.enqueue(async () => {
       const cleanTitle = title.replace(/[\r\n]/g, ' ').trim();
       if (!cleanTitle) throw new Error('請輸入文章標題');
 
       const cur = detectScreen(this.term);
       if (cur.type !== ScreenType.ARTICLE_LIST) {
-        throw new Error('請先回到看板文章列表再發文');
+        if (boardName) {
+          await this._enterBoardInternal(boardName);
+        } else {
+          throw new Error('請先回到看板文章列表再發文');
+        }
       }
 
       // 1. Trigger Ctrl+P
