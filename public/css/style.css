@@ -493,6 +493,16 @@ textarea {
   accent-color: var(--accent);
 }
 
+.alert-warn {
+  background: var(--accent-bg);
+  border: 1px solid rgba(245, 184, 65, 0.45);
+  color: var(--accent);
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .alert-error {
   background: var(--red-bg);
   border: 1px solid var(--red);
