@@ -3,7 +3,7 @@
  * Coordinates VT100Terminal + Screen Parser + serialized command queue.
  */
 
-import { VT100Terminal } from './vt100.js?v=25';
+import { VT100Terminal } from './vt100.js?v=26';
 import {
   ScreenType,
   detectScreen,
@@ -12,7 +12,7 @@ import {
   parseMailList,
   parseFullArticle,
   parseArticleStatusBar,
-} from './ptt-parser.js?v=25';
+} from './ptt-parser.js?v=26';
 
 const KEY_UP = '\x1b[A';
 const KEY_DOWN = '\x1b[B';
@@ -421,7 +421,7 @@ export class PttClient {
         false
       );
 
-      return await this._collectBoardListPages(4);
+      return await this._collectBoardListPages(6);
     });
   }
 
@@ -1341,20 +1341,149 @@ export class PttClient {
   }
 
   /**
+   * Internal helper: ensure BBS terminal is on Favorites (我的最愛)
+   */
+  async _goFavoritesInternal() {
+    const cur = detectScreen(this.term);
+    const row23 = this.term.getLineText(23);
+    if (
+      cur.type === ScreenType.BOARD_LIST &&
+      (cur.listKind === 'FAVORITES' ||
+        row23.includes('增加看板') ||
+        row23.includes('移動位置') ||
+        row23.includes('新增目錄'))
+    ) {
+      return cur;
+    }
+    await this.goMainMenu();
+    const beforeRev = this.term.revision;
+    this.sendText('f');
+    await sleep(90);
+    this.sendText('\r');
+    return await this.waitFor(
+      (s, t) => t.revision > beforeRev && s.type === ScreenType.BOARD_LIST,
+      8000,
+      false
+    );
+  }
+
+  /**
    * Add a board to Favorites from Favorites screen ('a' + boardName + '\r')
    */
   addFavorite(boardName) {
     return this.enqueue(async () => {
-      await this.goMainMenu();
-      this.sendText('f\r');
-      await this.waitFor((s) => s.type === ScreenType.BOARD_LIST, 6000, false);
+      const target = boardName.trim();
+      if (!target) throw new Error('請輸入看板名稱');
+      await this._goFavoritesInternal();
 
+      const revA = this.term.revision;
       this.sendText('a');
-      await sleep(160);
-      this.sendText(boardName.trim() + '\r');
-      await sleep(350);
+      try {
+        await this.waitFor((_, t) => t.revision > revA, 2500, false);
+      } catch {
+        await sleep(160);
+      }
 
-      return await this._collectBoardListPages(4);
+      const revName = this.term.revision;
+      this.sendText(target + '\r');
+      try {
+        await this.waitFor((_, t) => t.revision > revName, 3500, false);
+      } catch {
+        await sleep(250);
+      }
+
+      if (detectScreen(this.term).type === ScreenType.PRESS_ANY_KEY) {
+        this.sendText(' ');
+        await sleep(180);
+      }
+
+      // Return to page 1 and reload full Favorites list
+      this.sendText(KEY_HOME);
+      await sleep(140);
+      return await this._collectBoardListPages(6);
+    });
+  }
+
+  /**
+   * Move a Favorite item from 1-based fromIndex to 1-based toIndex using Shift+M ('M')
+   */
+  moveFavorite(fromIndex, toIndex) {
+    return this.enqueue(async () => {
+      const from = Number(fromIndex);
+      const to = Number(toIndex);
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < 1) {
+        throw new Error('無效的位置編號');
+      }
+      if (from === to) {
+        await this._goFavoritesInternal();
+        return await this._collectBoardListPages(6);
+      }
+
+      await this._goFavoritesInternal();
+
+      // Jump cursor to fromIndex
+      this.sendText(`${from}\r`);
+      await sleep(170);
+
+      // Press Shift+M ('M') -> PTT prompts "請輸入第 N 項的新位置:"
+      const revM = this.term.revision;
+      this.sendText('M');
+      try {
+        await this.waitFor((_, t) => t.revision > revM, 3000, false);
+      } catch {
+        await sleep(180);
+      }
+
+      const revPos = this.term.revision;
+      this.sendText(`${to}\r`);
+      try {
+        await this.waitFor((_, t) => t.revision > revPos, 3500, false);
+      } catch {
+        await sleep(250);
+      }
+
+      // Jump back to top and re-collect fresh ordered Favorites
+      this.sendText(KEY_HOME);
+      await sleep(150);
+      return await this._collectBoardListPages(6);
+    });
+  }
+
+  /**
+   * Remove a Favorite item at 1-based index using 'd' -> 'y\r'
+   */
+  removeFavorite(index) {
+    return this.enqueue(async () => {
+      const idx = Number(index);
+      if (!Number.isInteger(idx) || idx < 1) throw new Error('無效的看板編號');
+
+      await this._goFavoritesInternal();
+
+      this.sendText(`${idx}\r`);
+      await sleep(170);
+
+      const revD = this.term.revision;
+      this.sendText('d');
+      try {
+        await this.waitFor((_, t) => t.revision > revD, 3000, false);
+      } catch {
+        await sleep(180);
+      }
+
+      const row23 = this.term.getLineText(23);
+      if (row23.includes('刪除') || row23.includes('[y/N]') || row23.includes('[Y/n]') || row23.includes('確定')) {
+        const revY = this.term.revision;
+        this.sendText('y\r');
+        try {
+          await this.waitFor((_, t) => t.revision > revY, 3500, false);
+        } catch {
+          await sleep(250);
+        }
+      }
+
+      this.sendText(KEY_HOME);
+      await sleep(150);
+      return await this._collectBoardListPages(6);
     });
   }
 

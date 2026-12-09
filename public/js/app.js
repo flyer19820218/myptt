@@ -2,10 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=25';
-import { WebPttClient } from './web-ptt-client.js?v=25';
-import { filenameToAid } from './ptt-parser.js?v=25';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=25';
+import { PttClient } from './ptt-client.js?v=26';
+import { WebPttClient } from './web-ptt-client.js?v=26';
+import { filenameToAid } from './ptt-parser.js?v=26';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=26';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -303,6 +303,12 @@ const els = {
   mailBodyInput: $('mailBodyInput'),
   chkMailSaveCopy: $('chkMailSaveCopy'),
   btnSubmitMail: $('btnSubmitMail'),
+
+  modalBoardAction: $('modalBoardAction'),
+  boardActionTitle: $('boardActionTitle'),
+  btnCloseBoardAction: $('btnCloseBoardAction'),
+  boardActionSubtitle: $('boardActionSubtitle'),
+  boardActionList: $('boardActionList'),
 
   modalKick: $('modalKick'),
   btnKickYes: $('btnKickYes'),
@@ -821,16 +827,17 @@ function renderBoardList() {
 
   els.boardListContainer.innerHTML = filtered
     .map((b) => {
+      const origIdx = state.boards.indexOf(b);
       if (b.isFolder) {
         return `
-          <div class="board-item" data-folder-idx="${b.index}" data-folder-name="${escapeHtml(b.name)}">
+          <div class="board-item" data-board-list-idx="${origIdx}" data-folder-idx="${b.index}" data-folder-name="${escapeHtml(b.name)}">
             <div class="board-pop">📁</div>
             <div class="board-info">
               <div class="board-name-row">
                 <span class="board-name">${escapeHtml(b.name)}</span>
                 <span class="board-cat">資料夾</span>
               </div>
-              <div class="board-desc">點擊展開此資料夾內的看板</div>
+              <div class="board-desc">點擊展開 · 長按可調整位置或移除</div>
             </div>
           </div>
         `;
@@ -839,7 +846,7 @@ function renderBoardList() {
       const heat = getBoardHeatBadge(b);
 
       return `
-        <div class="board-item" data-board="${escapeHtml(b.name)}">
+        <div class="board-item" data-board-list-idx="${origIdx}" data-board="${escapeHtml(b.name)}">
           <div class="board-pop ${heat.cls}">${heat.html}</div>
           <div class="board-info">
             <div class="board-name-row">
@@ -853,6 +860,277 @@ function renderBoardList() {
       `;
     })
     .join('');
+}
+
+// ---------- Favorites Long-Press Action Sheet (排序 / 加入 / 移除) ----------
+let suppressBoardClickUntil = 0;
+
+function closeBoardActionSheet() {
+  els.modalBoardAction.classList.add('hidden');
+}
+
+async function openFavoriteFolderByIndex(folderIndex, folderName = '資料夾') {
+  setLoading(true);
+  try {
+    if (!state.webMode && !client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) {
+        showToast('連線已中斷，請重新登入');
+        showView('login');
+        return;
+      }
+    }
+    state.boards = await client.openFavoriteFolder(Number(folderIndex));
+    renderBoardList();
+    els.topbarTitle.textContent = folderName || '資料夾';
+    els.topbarSub.textContent = `共 ${state.boards.length} 個項目`;
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function addBoardToFavorites(boardName) {
+  const clean = (boardName || '').trim();
+  if (!clean) return;
+  setLoading(true);
+  try {
+    if (!state.webMode && !client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) {
+        showToast('連線已中斷，請重新登入');
+        showView('login');
+        return;
+      }
+    }
+    const updatedFavs = await activeClient().addFavorite(clean);
+    if (state.currentView === 'boards' && state.boardListMode === 'favorites') {
+      state.boards = updatedFavs;
+      renderBoardList();
+      updateTopbar();
+      enrichBoardPopularity(state.boards);
+    }
+    showToast(`★ 已將 ${clean} 加入我的最愛！`);
+  } catch (err) {
+    showToast(err.message || '加入我的最愛失敗', 3400);
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function moveFavoriteBoardTo(board, targetPos) {
+  const fromIdx = Number(board.index);
+  const toIdx = Number(targetPos);
+  if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx) || toIdx < 1) return;
+  if (fromIdx === toIdx) return;
+
+  setLoading(true);
+  try {
+    if (!state.webMode && !client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) {
+        showToast('連線已中斷，請重新登入');
+        showView('login');
+        return;
+      }
+    }
+    state.boards = await activeClient().moveFavorite(fromIdx, toIdx);
+    renderBoardList();
+    updateTopbar();
+    enrichBoardPopularity(state.boards);
+    showToast(`已將 ${board.name} 移到第 ${toIdx} 位`);
+  } catch (err) {
+    showToast(err.message || '調整位置失敗', 3400);
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function removeFavoriteBoard(board) {
+  const label = board.isFolder ? `資料夾「${board.name}」` : `看板「${board.name}」`;
+  if (!confirm(`確定要從我的最愛移除${label}嗎？`)) return;
+
+  setLoading(true);
+  try {
+    if (!state.webMode && !client.loggedIn) {
+      const ok = await ensureBbsConnected();
+      if (!ok) {
+        showToast('連線已中斷，請重新登入');
+        showView('login');
+        return;
+      }
+    }
+    state.boards = await activeClient().removeFavorite(board.index);
+    renderBoardList();
+    updateTopbar();
+    enrichBoardPopularity(state.boards);
+    showToast(`已從我的最愛移除 ${board.name}`);
+  } catch (err) {
+    showToast(err.message || '移除最愛失敗', 3400);
+  } finally {
+    setLoading(false);
+  }
+}
+
+function openBoardActionSheet(board, mode = state.boardListMode) {
+  if (!board || !board.name) return;
+
+  const isFav = mode === 'favorites';
+  const total = state.boards.length;
+  const idx = Number(board.index) || 1;
+
+  els.boardActionTitle.textContent = board.isFolder ? `📁 ${board.name}` : board.name;
+  if (isFav) {
+    els.boardActionSubtitle.textContent = `目前在我的最愛第 ${idx} 位（共 ${total} 項）${board.title ? ` · ${board.title}` : ''}`;
+  } else {
+    els.boardActionSubtitle.textContent = board.title
+      ? `${board.title} · 可加入我的最愛`
+      : '快速加入我的最愛或直接進入看板';
+  }
+
+  const actions = [];
+
+  if (isFav) {
+    if (idx > 1) {
+      actions.push({
+        label: '⬆ 移到第 1 位（置頂）',
+        cls: 'is-accent',
+        run: () => moveFavoriteBoardTo(board, 1),
+      });
+      actions.push({
+        label: `▲ 往上移 1 格（第 ${idx - 1} 位）`,
+        cls: '',
+        run: () => moveFavoriteBoardTo(board, idx - 1),
+      });
+    }
+    if (idx < total) {
+      actions.push({
+        label: `▼ 往下移 1 格（第 ${idx + 1} 位）`,
+        cls: '',
+        run: () => moveFavoriteBoardTo(board, idx + 1),
+      });
+    }
+    if (total > 1) {
+      actions.push({
+        label: '↕ 移到指定位置…',
+        cls: '',
+        run: () => {
+          const raw = prompt(`要將「${board.name}」移到第幾位？（請輸入 1～${total}）`, String(idx));
+          if (raw === null) return;
+          const n = parseInt(raw.trim(), 10);
+          if (!Number.isInteger(n) || n < 1 || n > total) {
+            showToast(`請輸入 1 到 ${total} 之間的整數`);
+            return;
+          }
+          moveFavoriteBoardTo(board, n);
+        },
+      });
+    }
+    actions.push({
+      label: '🗑 從我的最愛移除',
+      cls: 'is-danger',
+      run: () => removeFavoriteBoard(board),
+    });
+    actions.push({
+      label: board.isFolder ? '📁 展開此資料夾' : '→ 進入看板',
+      cls: '',
+      run: () => {
+        if (board.isFolder) openFavoriteFolderByIndex(board.index, board.name);
+        else openBoard(board.name);
+      },
+    });
+  } else {
+    actions.push({
+      label: '★ 加入我的最愛',
+      cls: 'is-accent',
+      run: () => addBoardToFavorites(board.name),
+    });
+    actions.push({
+      label: '→ 進入看板',
+      cls: '',
+      run: () => openBoard(board.name),
+    });
+  }
+
+  els.boardActionList.innerHTML = '';
+  for (const act of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `action-sheet-btn ${act.cls}`.trim();
+    btn.textContent = act.label;
+    btn.addEventListener('click', () => {
+      closeBoardActionSheet();
+      act.run();
+    });
+    els.boardActionList.appendChild(btn);
+  }
+
+  els.modalBoardAction.classList.remove('hidden');
+}
+
+function bindLongPressHandler(container, selector, onLongPress) {
+  let timer = null;
+  let startX = 0;
+  let startY = 0;
+
+  const cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  container.addEventListener(
+    'touchstart',
+    (e) => {
+      cancel();
+      if (e.touches.length !== 1) return;
+      const target = e.target.closest(selector);
+      if (!target) return;
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+      timer = setTimeout(() => {
+        timer = null;
+        suppressBoardClickUntil = Date.now() + 520;
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(15);
+          } catch {}
+        }
+        onLongPress(target);
+      }, 460);
+    },
+    { passive: true }
+  );
+
+  container.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!timer || e.touches.length !== 1) {
+        cancel();
+        return;
+      }
+      const t = e.touches[0];
+      if (Math.abs(t.clientX - startX) > 10 || Math.abs(t.clientY - startY) > 10) {
+        cancel();
+      }
+    },
+    { passive: true }
+  );
+
+  container.addEventListener('touchend', cancel, { passive: true });
+  container.addEventListener('touchcancel', cancel, { passive: true });
+
+  // Desktop right-click support
+  container.addEventListener('contextmenu', (e) => {
+    const target = e.target.closest(selector);
+    if (!target) return;
+    e.preventDefault();
+    cancel();
+    onLongPress(target);
+  });
 }
 
 // ---------- Hot Articles View (熱門文章) ----------
@@ -1934,23 +2212,14 @@ function bindEvents() {
     startGuestWebMode();
   });
 
-  // Board filter & clicks
+  // Board filter, clicks & long-press Action Sheet
   els.boardFilterInput.addEventListener('input', renderBoardList);
   els.boardListContainer.addEventListener('click', async (e) => {
+    if (Date.now() < suppressBoardClickUntil) return;
     const item = e.target.closest('.board-item');
     if (!item) return;
     if (item.dataset.folderIdx) {
-      setLoading(true);
-      try {
-        state.boards = await client.openFavoriteFolder(Number(item.dataset.folderIdx));
-        renderBoardList();
-        els.topbarTitle.textContent = item.dataset.folderName || '資料夾';
-        els.topbarSub.textContent = `共 ${state.boards.length} 個項目`;
-      } catch (err) {
-        showToast(err.message);
-      } finally {
-        setLoading(false);
-      }
+      await openFavoriteFolderByIndex(item.dataset.folderIdx, item.dataset.folderName);
       return;
     }
     if (item.dataset.board) {
@@ -1958,20 +2227,23 @@ function bindEvents() {
     }
   });
 
+  bindLongPressHandler(els.boardListContainer, '.board-item', (item) => {
+    const idx = Number(item.dataset.boardListIdx);
+    const board = Number.isInteger(idx) ? state.boards[idx] : null;
+    if (board) {
+      openBoardActionSheet(board, state.boardListMode);
+    }
+  });
+
+  els.btnCloseBoardAction.addEventListener('click', closeBoardActionSheet);
+  els.modalBoardAction.addEventListener('click', (e) => {
+    if (e.target === els.modalBoardAction) closeBoardActionSheet();
+  });
+
   els.btnAddFav.addEventListener('click', async () => {
     const name = prompt('請輸入要加入我的最愛的英文看板名稱（例：Gossiping）：');
     if (!name || !name.trim()) return;
-    setLoading(true);
-    try {
-      state.boards = await activeClient().addFavorite(name.trim());
-      renderBoardList();
-      updateTopbar();
-      showToast(`已加入看板 ${name.trim()}`);
-    } catch (err) {
-      showToast(err.message);
-    } finally {
-      setLoading(false);
-    }
+    await addBoardToFavorites(name.trim());
   });
 
   // Hot Articles view
@@ -2005,8 +2277,16 @@ function bindEvents() {
   });
 
   els.viewMenu.addEventListener('click', (e) => {
+    if (Date.now() < suppressBoardClickUntil) return;
     const chip = e.target.closest('[data-jump-board]');
     if (chip) openBoard(chip.dataset.jumpBoard);
+  });
+
+  bindLongPressHandler(els.viewMenu, '[data-jump-board]', (chip) => {
+    const name = chip.dataset.jumpBoard;
+    if (name) {
+      openBoardActionSheet({ name, isFolder: false, title: '' }, 'chip');
+    }
   });
 
   // Articles view
@@ -2234,6 +2514,8 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if (!els.lightbox.classList.contains('hidden')) {
         els.lightbox.classList.add('hidden');
+      } else if (!els.modalBoardAction.classList.contains('hidden')) {
+        closeBoardActionSheet();
       } else if (!els.modalMail.classList.contains('hidden')) {
         els.modalMail.classList.add('hidden');
       } else if (!els.modalPost.classList.contains('hidden')) {
@@ -2287,6 +2569,7 @@ function bindSwipeBackGesture() {
       const target = e.target;
       if (
         !els.lightbox.classList.contains('hidden') ||
+        !els.modalBoardAction.classList.contains('hidden') ||
         !els.modalPost.classList.contains('hidden') ||
         !els.modalMail.classList.contains('hidden') ||
         !els.modalKick.classList.contains('hidden') ||

@@ -177,13 +177,14 @@ export function detectScreen(term) {
   ) {
     let listKind = 'BOARD_LIST';
     if (
+      row23.includes('增加看板') ||
+      row23.includes('移動位置') ||
+      row23.includes('新增目錄') ||
       row0.includes('我的最愛') ||
-      row0.includes('Favorite') ||
-      row23.includes('我的最愛') ||
-      row0.includes('【看板列表】')
+      row0.includes('Favorite')
     ) {
       listKind = 'FAVORITES';
-    } else if (row0.includes('熱門看板') || row0.includes('Hot')) {
+    } else if (row0.includes('熱門看板') || row0.includes('Hot') || row23.includes('選擇看板')) {
       listKind = 'HOT_BOARDS';
     }
     return { type: ScreenType.BOARD_LIST, listKind, header: row0.trim() };

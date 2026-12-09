@@ -584,6 +584,9 @@ textarea {
   padding: 11px 12px;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .board-item:hover,
@@ -788,6 +791,9 @@ textarea {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .chip:hover {
@@ -1256,6 +1262,47 @@ textarea {
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .post-form { display: flex; flex-direction: column; gap: 10px; }
 .post-form textarea { resize: vertical; min-height: 170px; line-height: 1.6; }
+
+.action-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action-sheet-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+
+.action-sheet-btn:hover,
+.action-sheet-btn:active {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.action-sheet-btn.is-accent {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.action-sheet-btn.is-danger {
+  background: var(--red-bg);
+  border-color: var(--red);
+  color: var(--red);
+}
 
 /* Lightbox */
 .lightbox {

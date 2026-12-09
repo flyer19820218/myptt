@@ -3,7 +3,7 @@
  * Powers the "免帳號直接逛" mode with identical data models to PttClient!
  */
 
-import { extractMediaUrls } from './ptt-parser.js?v=25';
+import { extractMediaUrls } from './ptt-parser.js?v=26';
 
 const FAV_STORAGE_KEY = 'myptt_guest_favs';
 const DEFAULT_FAVS = ['Gossiping', 'Stock', 'C_Chat', 'Baseball', 'NBA', 'Lifeismoney', 'Tech_Job'];
@@ -80,6 +80,28 @@ export class WebPttClient {
     const names = this._loadFavNames();
     if (!names.some((n) => n.toLowerCase() === clean.toLowerCase())) {
       names.unshift(clean);
+      this._saveFavNames(names);
+    }
+    return this.getFavorites();
+  }
+
+  async moveFavorite(fromIndex, toIndex) {
+    const names = this._loadFavNames();
+    const from = Math.max(0, Math.min(names.length - 1, Number(fromIndex) - 1));
+    const to = Math.max(0, Math.min(names.length - 1, Number(toIndex) - 1));
+    if (from !== to && names[from]) {
+      const [item] = names.splice(from, 1);
+      names.splice(to, 0, item);
+      this._saveFavNames(names);
+    }
+    return this.getFavorites();
+  }
+
+  async removeFavorite(index) {
+    const names = this._loadFavNames();
+    const idx = Number(index) - 1;
+    if (idx >= 0 && idx < names.length) {
+      names.splice(idx, 1);
       this._saveFavNames(names);
     }
     return this.getFavorites();
