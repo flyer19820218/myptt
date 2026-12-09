@@ -2,10 +2,10 @@
  * MyPTT Main Application Controller (Mo PTT Compact Zero-Overlap Web UI)
  */
 
-import { PttClient } from './ptt-client.js?v=26';
-import { WebPttClient } from './web-ptt-client.js?v=26';
-import { filenameToAid } from './ptt-parser.js?v=26';
-import { TerminalView, renderRunsHtml } from './terminal-view.js?v=26';
+import { PttClient } from './ptt-client.js?v=27';
+import { WebPttClient } from './web-ptt-client.js?v=27';
+import { filenameToAid } from './ptt-parser.js?v=27';
+import { TerminalView, renderRunsHtml } from './terminal-view.js?v=27';
 
 const QUICK_BOARDS = [
   'Gossiping',
@@ -733,11 +733,22 @@ async function openHotBoards() {
   setLoading(true);
 
   try {
-    state.boards = await activeClient().getHotBoards();
+    // Load live 128 Hot Boards via fast Web PTT hotboards.html (exact live counts, ~0.3s, never hangs on BBS class menu)
+    state.boards = await webClient.getHotBoards();
     renderBoardList();
     updateTopbar();
-    if (!state.webMode) enrichBoardPopularity(state.boards);
   } catch (err) {
+    if (!state.webMode) {
+      try {
+        if (!client.loggedIn) await ensureBbsConnected();
+        if (client.loggedIn) {
+          state.boards = await client.getHotBoards();
+          renderBoardList();
+          updateTopbar();
+          return;
+        }
+      } catch {}
+    }
     els.boardListContainer.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
     showToast(err.message);
   } finally {

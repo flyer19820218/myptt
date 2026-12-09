@@ -169,6 +169,15 @@ export function detectScreen(term) {
     return { type: ScreenType.ARTICLE_LIST, boardName, isSearchMode };
   }
 
+  // 6.5 Class Menu (分組討論區 — check BEFORE Board List!)
+  if (
+    row0.includes('【分類看板】') ||
+    row0.includes('【分類討論區】') ||
+    (full.includes('即時熱門看板') && (full.includes('分類看板') || full.includes('分組討論區')))
+  ) {
+    return { type: ScreenType.CLASS_MENU };
+  }
+
   // 7. Board List (Favorites, Hot Boards, All Boards, Sub-class)
   if (
     row0.includes('【看板列表】') ||
@@ -188,11 +197,6 @@ export function detectScreen(term) {
       listKind = 'HOT_BOARDS';
     }
     return { type: ScreenType.BOARD_LIST, listKind, header: row0.trim() };
-  }
-
-  // 8. Class Menu (分組討論區)
-  if (row0.includes('【分類看板】') || (full.includes('即時熱門看板') && full.includes('分類看板'))) {
-    return { type: ScreenType.CLASS_MENU };
   }
 
   // 9. Main Menu
